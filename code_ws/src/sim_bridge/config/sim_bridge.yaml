@@ -1,0 +1,14 @@
+actuator_bridge:
+  ros__parameters:
+    input_topic: /auv/thruster_cmd
+    output_topic: /timi_01/actuator_cmd
+    frame_id: base_link
+    pwm_neutral: 1500
+    pwm_range: 400
+    # Must match n_max of the thrusters in the simulator's timi vessel config.
+    n_max: 2668.0
+    # Arduino order: psfr, sbfr, psaf, sbaf, psms1, sbms1, psms2, sbms2
+    actuator_names: [th_01, th_02, th_03, th_04, th_05, th_06, th_07, th_08]
+    directions: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+    publish_rate_hz: 20.0
+    command_timeout_sec: 0.5

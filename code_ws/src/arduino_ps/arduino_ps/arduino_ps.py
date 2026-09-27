@@ -8,6 +8,7 @@ ROS2 node that bridges Arduino serial communication:
     /auv/thruster_cmd  [std_msgs/Int32MultiArray]
         → 8 PWM values [t1..t8] (1100–1900, 1500=neutral)
         → serial: "v0,v1,v2,v3,v4,v5,v6,v7\\n"
+        → if no message for command_timeout_sec (default 0.5s), force neutral
 
     /auv/light_cmd     [std_msgs/Int32MultiArray]
         → 2 PWM values [lightfl, lightbl] (1100–1900, 1100=off, 1900=full)
@@ -51,10 +52,16 @@ class AUVBridge(Node):
         self.declare_parameter('port', '/dev/arduino_mega')
         self.declare_parameter('baud', 115200)
         self.declare_parameter('send_period', 0.1)   # 10 Hz
+        # If no /auv/thruster_cmd for this long, force neutral (GUI minimize / rosbridge drop).
+        # 0 disables. Teleop runs ~25 Hz; control allocators also stream.
+        self.declare_parameter('command_timeout_sec', 0.5)
 
         port        = self.get_parameter('port').get_parameter_value().string_value
         baud        = self.get_parameter('baud').get_parameter_value().integer_value
         send_period = self.get_parameter('send_period').get_parameter_value().double_value
+        self.command_timeout_sec = (
+            self.get_parameter('command_timeout_sec').get_parameter_value().double_value
+        )
         # ──────────────────────────────────────────────────────
 
         # ── Publishers ────────────────────────────────────────
@@ -82,6 +89,8 @@ class AUVBridge(Node):
         # ── Command state ─────────────────────────────────────
         self.thruster_values = [1500] * 8
         self.thruster_lock   = threading.Lock()
+        self._last_thruster_cmd_mono = None  # type: float | None
+        self._timeout_warned = False
 
         # Lumen lights: [lightfl, lightbl] — off until commanded
         self.light_values = [1100, 1100]
@@ -115,6 +124,10 @@ class AUVBridge(Node):
         self.get_logger().info('AUV Bridge node started.')
         self.get_logger().info('Subscribe to /auv/thruster_cmd (8 PWM) and /auv/light_cmd (2 PWM).')
         self.get_logger().info('Sensor data on /auv/pressure, /auv/temperature, /auv/depth')
+        if self.command_timeout_sec > 0:
+            self.get_logger().info(
+                f'Thruster command timeout: {self.command_timeout_sec:.2f}s → neutral'
+            )
 
     # ── Thruster subscriber callback ──────────────────────────
     def thruster_callback(self, msg: Int32MultiArray):
@@ -129,6 +142,8 @@ class AUVBridge(Node):
 
         with self.thruster_lock:
             self.thruster_values = clamped
+            self._last_thruster_cmd_mono = time.monotonic()
+            self._timeout_warned = False
 
         self.get_logger().debug(f'Thruster cmd received: {clamped}')
 
@@ -152,6 +167,19 @@ class AUVBridge(Node):
     # ── Timer: thrusters always; lights when changed ──────────
     def _send_commands(self):
         with self.thruster_lock:
+            # Fail-safe: if GUI/rosbridge stops streaming, do not hold last PWM.
+            if (
+                self.command_timeout_sec > 0
+                and self._last_thruster_cmd_mono is not None
+                and (time.monotonic() - self._last_thruster_cmd_mono) > self.command_timeout_sec
+            ):
+                if any(v != 1500 for v in self.thruster_values) and not self._timeout_warned:
+                    self.get_logger().warn(
+                        f'No /auv/thruster_cmd for >{self.command_timeout_sec:.2f}s — '
+                        'forcing neutral PWM (fail-safe).'
+                    )
+                    self._timeout_warned = True
+                self.thruster_values = [1500] * 8
             thrusters = list(self.thruster_values)
 
         thruster_line = ",".join(str(v) for v in thrusters) + "\n"

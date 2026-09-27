@@ -15,6 +15,10 @@ services:
     environment:
       - CYCLONEDDS_URI=file:///workspaces/mavlab/.devcontainer/cyclonedds_wifi.nxml
 
+  sim_bridge:
+    environment:
+      - CYCLONEDDS_URI=file:///workspaces/mavlab/.devcontainer/cyclonedds_wifi.nxml
+
   vehicle_agent:
     environment:
       - CYCLONEDDS_URI=file:///workspaces/mavlab/.devcontainer/cyclonedds_wifi.nxml

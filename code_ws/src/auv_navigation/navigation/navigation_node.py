@@ -109,6 +109,7 @@ class NavigationFilterNode(Node):
 
         self._imu_init_yaw = None
         self._imu_latest_yaw = None
+        self._imu_latest_eul = None  # [roll, pitch, yaw] rad, magnetic NED
         self._dvl_dr_R_to_ned = None
         self._dvl_dr_origin = None
         self._dvl_dr_initialized = False
@@ -307,6 +308,7 @@ class NavigationFilterNode(Node):
         imu_eul = quat_to_eul(imu_quat)
         with self._imu_yaw_lock:
             self._imu_latest_yaw = float(imu_eul[2])
+            self._imu_latest_eul = imu_eul.copy()
         imu_acc = np.array(
             [msg.linear_acceleration.x, msg.linear_acceleration.y, msg.linear_acceleration.z]
         )
@@ -441,7 +443,7 @@ class NavigationFilterNode(Node):
             )
 
     def _dvl_dr_to_ned(self, raw: np.ndarray) -> np.ndarray:
-        """Rotate DVL DR position from the DVL's power-on frame into the IMU's magnetic NED frame."""
+        """Rotate DVL DR position from dvl_reset into magnetic NED (GCS) using handshake R."""
         if self._dvl_dr_R_to_ned is None or self._dvl_dr_origin is None:
             return raw
         local = raw - self._dvl_dr_origin
@@ -465,34 +467,44 @@ class NavigationFilterNode(Node):
 
         with self._ekf_lock:
             if not self._dvl_dr_initialized:
-                dvl_yaw = float(msg.yaw) * (np.pi / 180.0)
-                imu_yaw_now = None
+                # DVL DR attitude is body vs dvl_reset (degrees on /dvl/position).
+                dvl_eul = np.array(
+                    [float(msg.roll), float(msg.pitch), float(msg.yaw)],
+                    dtype=float,
+                ) * (np.pi / 180.0)
+                R_ned_body = None
                 with self._sbg_quat_lock:
                     quat_now = self._sbg_latest_quat
                 if quat_now is not None:
                     q = quat_now.quaternion
                     sbg_quat = np.array([q.w, q.x, q.y, q.z])
-                    imu_yaw_now = float(quat_to_eul(sbg_quat)[2])
+                    R_ned_body = quat_to_rotm(sbg_quat)
+                    imu_eul_now = quat_to_eul(sbg_quat)
                 else:
                     with self._imu_yaw_lock:
-                        imu_yaw_now = self._imu_latest_yaw
-                if imu_yaw_now is None:
+                        imu_eul_now = (
+                            None
+                            if self._imu_latest_eul is None
+                            else self._imu_latest_eul.copy()
+                        )
+                    if imu_eul_now is not None:
+                        R_ned_body = eul_to_rotm(imu_eul_now)
+                if R_ned_body is None:
                     self.get_logger().warn(
-                        "DVL DR received before IMU yaw (/imu/data/ned); deferring DR init."
+                        "DVL DR received before IMU attitude (/imu/data/ned); deferring DR init."
                     )
                     return
+                # R_NED←dvl_reset = R_NED←body @ R_body←dvl_reset
+                # with R_dvl_reset←body = eul_to_rotm(dvl_eul)  (same ZYX body→frame).
+                R_dr_body = eul_to_rotm(dvl_eul)
                 self._dvl_dr_origin = y_raw.copy()
-                delta_psi = float(imu_yaw_now) - dvl_yaw
-                c, s = np.cos(delta_psi), np.sin(delta_psi)
-                self._dvl_dr_R_to_ned = np.array([
-                    [ c, -s,  0.0],
-                    [ s,  c,  0.0],
-                    [0.0, 0.0, 1.0],
-                ])
+                self._dvl_dr_R_to_ned = R_ned_body @ R_dr_body.T
+                imu_eul_deg = np.degrees(imu_eul_now)
+                dvl_eul_deg = np.degrees(dvl_eul)
                 self.get_logger().info(
-                    f"DVL DR→NED: IMU yaw={np.degrees(imu_yaw_now):.1f}°, "
-                    f"DVL yaw={np.degrees(dvl_yaw):.1f}°, "
-                    f"delta={np.degrees(delta_psi):.1f}°"
+                    "DVL DR→NED (full R): "
+                    f"IMU R/P/Y={imu_eul_deg[0]:.1f}/{imu_eul_deg[1]:.1f}/{imu_eul_deg[2]:.1f}°, "
+                    f"DVL R/P/Y={dvl_eul_deg[0]:.1f}/{dvl_eul_deg[1]:.1f}/{dvl_eul_deg[2]:.1f}°"
                 )
                 self._dvl_dr_initialized = True
                 self._dvl_dr_init_time = self.get_clock().now().nanoseconds

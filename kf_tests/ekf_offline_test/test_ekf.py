@@ -271,19 +271,26 @@ def run_ekf(use_dvl_dr=True):
             R = np.eye(3) * (base * scale)
 
             if not dvl_dr_initialized:
-                dvl_yaw = float(msg.yaw) * (np.pi / 180.0)
                 if sbg_latest_quat is None:
                     continue
+                dvl_eul = np.array(
+                    [float(msg.roll), float(msg.pitch), float(msg.yaw)], dtype=float
+                ) * (np.pi / 180.0)
                 dvl_dr_origin = y_raw.copy()
                 q_init = sbg_latest_quat.quaternion
-                sbg_eul_now = quat_to_eul(np.array([q_init.w, q_init.x, q_init.y, q_init.z]))
-                sbg_yaw_at_init = float(sbg_eul_now[2])
-                delta_psi = sbg_yaw_at_init - dvl_yaw
-                c, s = np.cos(delta_psi), np.sin(delta_psi)
-                dvl_dr_R_to_ned = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1.0]])
-                dvl_heading_delta = delta_psi
-                print(f"  DVL DR init: t={t_sec:.3f}s, dvl_yaw={np.degrees(dvl_yaw):.1f}°, "
-                      f"sbg_yaw={np.degrees(sbg_yaw_at_init):.1f}°, delta={np.degrees(delta_psi):.1f}°")
+                sbg_quat = np.array([q_init.w, q_init.x, q_init.y, q_init.z])
+                R_ned_body = quat_to_rotm(sbg_quat)
+                R_dr_body = eul_to_rotm(dvl_eul)
+                dvl_dr_R_to_ned = R_ned_body @ R_dr_body.T
+                sbg_eul_now = quat_to_eul(sbg_quat)
+                dvl_heading_delta = float(sbg_eul_now[2]) - float(dvl_eul[2])
+                print(
+                    f"  DVL DR init (full R): t={t_sec:.3f}s, "
+                    f"IMU R/P/Y={np.degrees(sbg_eul_now[0]):.1f}/"
+                    f"{np.degrees(sbg_eul_now[1]):.1f}/{np.degrees(sbg_eul_now[2]):.1f}°, "
+                    f"DVL R/P/Y={np.degrees(dvl_eul[0]):.1f}/"
+                    f"{np.degrees(dvl_eul[1]):.1f}/{np.degrees(dvl_eul[2]):.1f}°"
+                )
                 dvl_dr_initialized = True
                 dvl_dr_init_time = t_sec
                 y_ned = dr_to_ned(y_raw)

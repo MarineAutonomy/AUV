@@ -83,10 +83,12 @@ def ping360_start_cmd(params: Optional[dict] = None) -> str:
     sector = _clamp_int(p.get("angle_sector"), 360, 60, 360)
     step = _clamp_int(p.get("angle_step"), 1, 1, 20)
     range_max = _clamp_int(p.get("range_max"), 2, 1, 50)
+    # Driver: gain 0=low, 1=medium, 2=high
+    gain = _clamp_int(p.get("gain"), 0, 0, 2)
     return (
         "ros2 run ping360_sonar ping360.py --ros-args "
         f"-p device:=/dev/ping360 -p angle_sector:={sector} "
-        f"-p angle_step:={step} -p range_max:={range_max}"
+        f"-p angle_step:={step} -p range_max:={range_max} -p gain:={gain}"
     )
 
 
@@ -320,9 +322,16 @@ def start_sensor(sensor_id: str, params: Optional[dict] = None) -> None:
     if sensor_id == "sbg" and sbg_mag_running():
         stop_sensor("sbg")
         time.sleep(1.0)
-    if running(sensor_id):
+    already = running(sensor_id)
+    if already:
         # Idempotent: never spawn a second process (cams used to double-start when
         # status briefly showed red / Activate All raced with On).
+        if sensor_id == "dvl":
+            # Still reset DR on On so in-water start gets a fresh power-on frame.
+            try:
+                dvl_command("reset")
+            except Exception:
+                pass
         return
     if not sensor_device_ready(sensor_id):
         if sensor_id == "sidescan":
@@ -375,6 +384,23 @@ def start_sensor(sensor_id: str, params: Optional[dict] = None) -> None:
         threading.Thread(target=_spawn, daemon=True).start()
     else:
         _spawn()
+
+    if sensor_id == "dvl":
+        _dvl_reset_after_start()
+
+
+def _dvl_reset_after_start() -> None:
+    """Wait for the DVL ROS node, then reset dead reckoning (fresh local frame)."""
+    for _ in range(30):
+        if running("dvl"):
+            break
+        time.sleep(0.2)
+    # TCP/JSON + subscriber settle before pub --once
+    time.sleep(1.5)
+    try:
+        dvl_command("reset")
+    except Exception:
+        pass
 
 
 def stop_sensor(sensor_id: str) -> None:
@@ -844,6 +870,13 @@ ETHERNET_DEVICES = [
             {"name": "fs450", "host": "192.168.194.90"},
         ],
     },
+    {
+        "id": "ugps",
+        "label": "UGPS",
+        "endpoints": [
+            {"name": "ugps", "host": "192.168.194.94"},
+        ],
+    },
 ]
 
 
@@ -881,7 +914,7 @@ def _ping_host(host: str, timeout_s: float = 1.5) -> bool:
 
 
 def ethernet_devices() -> List[dict]:
-    """ACTIVE/INACTIVE for DVL + SS450 static IPs (both SS450 sonars required for active)."""
+    """ACTIVE/INACTIVE for DVL + SS450 + FS450 + UGPS static IPs."""
     import concurrent.futures
 
     hosts: List[str] = []

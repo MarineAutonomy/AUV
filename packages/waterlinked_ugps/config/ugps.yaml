@@ -1,0 +1,28 @@
+ugps_node:
+  ros__parameters:
+    # Water Linked UGPS topside on the 192.168.194.x sensor LAN
+    ugps_ip: "192.168.194.94"
+    ugps_port: 80
+    use_https: false
+    # Leave empty to build http(s)://ugps_ip[:port] automatically
+    base_url: ""
+
+    # Acoustic + global locator poll rate (API updates ~4 Hz)
+    rate_hz: 5.0
+    # Topside master GPS poll rate (API updates ~1 Hz)
+    master_rate_hz: 1.0
+    http_timeout_s: 0.5
+
+    frame_id: "ugps_master"
+    publish_raw: false
+    publish_pose: true
+    # Map Water Linked depth (+down) to ROS pose.z = -depth when true
+    pose_z_up: true
+    min_std_m: 0.05
+
+    # Locator-A1 requires external depth via PUT /api/v1/external/depth
+    # Enable and point at your depth topic if using A1
+    external_depth_enable: false
+    external_depth_topic: "/auv/depth"
+    external_temp_c: 10.0
+    external_depth_min_period_s: 0.2
