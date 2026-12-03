@@ -69,12 +69,22 @@ class NavEKF:
 
         P = self.P
         self.P = Ad @ P @ Ad.T + Ed @ self.Q @ Ed.T
-
-        if np.any(np.isnan(self.P)):
-            warnings.warn("NaN in P after predict; resetting covariance.")
-            self.P = np.array(self.P0, copy=True)
+        self._regularize_P()
 
         self.t += self.dt
+
+    def _regularize_P(self, eps: float = 1e-9) -> None:
+        """Keep P symmetric positive-definite; reset on NaN/Inf."""
+        if not np.all(np.isfinite(self.P)):
+            warnings.warn("Non-finite P; resetting covariance.")
+            self.P = np.array(self.P0, copy=True)
+            return
+        self.P = 0.5 * (self.P + self.P.T)
+        # Floor diagonals so tiny R + gating cannot collapse P into singularity.
+        d = np.diag(self.P).copy()
+        d = np.maximum(d, eps)
+        np.fill_diagonal(self.P, d)
+        self.P = self.P + eps * np.eye(self.n_states)
 
     def update(
         self,
@@ -130,9 +140,6 @@ class NavEKF:
         I = np.eye(self.n_states)
         KH = K @ H
         self.P = (I - KH) @ P @ (I - KH).T + K @ R @ K.T
-
-        if np.any(np.isnan(self.P)):
-            warnings.warn("NaN in P after update; resetting covariance.")
-            self.P = np.array(self.P0, copy=True)
+        self._regularize_P()
 
         return True

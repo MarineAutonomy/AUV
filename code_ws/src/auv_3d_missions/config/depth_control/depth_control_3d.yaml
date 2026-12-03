@@ -2,11 +2,15 @@ depth_control_mission_3d:
   ros__parameters:
     odom_topic: "navigation/odometry"
     reference_topic: "/guidance/reference_3d"
+    depth_reference_topic: "/guidance/depth_reference"
     status_topic: "/mission/status"
 
-    # NED z (m), positive down — depth below surface
+    # NED z (m), positive down — depth below surface / float origin
     target_depth: 1.0
+    depth_tolerance: 0.08
+
+    # Legacy auv_3d_control only (depth→w on reference_3d).
+    # Fossen uses depth_reference and ignores this w_d when depth_mode=true.
+    publish_legacy_heave: true
     w_gain: 0.70
     w_max: 0.25
-    lookahead_z: 0.70
-    depth_tolerance: 0.08

@@ -28,8 +28,14 @@ class DepthControlMission3d(Node):
     """
     Hover / depth-hold: regulate NED z to target_depth (positive down = depth).
 
-    Publishes [u_d, v_d, w_d, phi_d, theta_d, psi_d] on /guidance/reference_3d
-    with u=v=0, psi held at the heading seen when the node starts (or latest odom).
+    Publishes:
+      - /guidance/depth_reference  [z_d, phi_d, theta_d, psi_d]
+        → Fossen controller outer depth loop (depth_mode=true)
+      - /guidance/reference_3d     [u_d, v_d, w_d, phi_d, theta_d, psi_d]
+        → horizontal/yaw hold; optional legacy heave guidance for auv_3d_control
+
+    With Fossen + depth_reference present, Fossen runs its own depth→w→Fz cascade
+    and ignores mission w_d. Level attitude (phi=theta=0), yaw held at first odom.
     """
 
     def __init__(self) -> None:
@@ -37,29 +43,37 @@ class DepthControlMission3d(Node):
 
         self.declare_parameter("odom_topic", "navigation/odometry")
         self.declare_parameter("reference_topic", "/guidance/reference_3d")
+        self.declare_parameter("depth_reference_topic", "/guidance/depth_reference")
         self.declare_parameter("status_topic", "/mission/status")
 
         self.declare_parameter("target_depth", 1.0)
         self.declare_parameter("w_gain", 0.7)
         self.declare_parameter("w_max", 0.25)
-        self.declare_parameter("lookahead_z", 0.7)
         self.declare_parameter("depth_tolerance", 0.08)
+        # Legacy auv_3d_control path: also put depth→w on reference_3d.
+        # Fossen ignores this when /guidance/depth_reference is present.
+        self.declare_parameter("publish_legacy_heave", True)
 
         odom_topic = str(self.get_parameter("odom_topic").value)
         reference_topic = str(self.get_parameter("reference_topic").value)
+        depth_reference_topic = str(self.get_parameter("depth_reference_topic").value)
         status_topic = str(self.get_parameter("status_topic").value)
 
         self._z: Optional[float] = None
         self._psi_hold: Optional[float] = None
 
         self._ref_pub = self.create_publisher(Float64MultiArray, reference_topic, 10)
+        self._depth_ref_pub = self.create_publisher(
+            Float64MultiArray, depth_reference_topic, 10
+        )
         self._status_pub = self.create_publisher(String, status_topic, 10)
         self._odom_sub = self.create_subscription(Odometry, odom_topic, self._on_odom, 10)
         self._timer = self.create_timer(0.1, self._on_timer)
 
         self.get_logger().info(
             f"depth_control_mission_3d ready — target_depth="
-            f"{float(self.get_parameter('target_depth').value):.3f} m (NED z)"
+            f"{float(self.get_parameter('target_depth').value):.3f} m (NED z); "
+            f"publishes {depth_reference_topic} + {reference_topic}"
         )
 
     def _on_odom(self, msg: Odometry) -> None:
@@ -72,13 +86,6 @@ class DepthControlMission3d(Node):
         m.data = text
         self._status_pub.publish(m)
 
-    def _publish_reference(
-        self, u_d: float, v_d: float, w_d: float, phi_d: float, theta_d: float, psi_d: float
-    ) -> None:
-        m = Float64MultiArray()
-        m.data = [u_d, v_d, w_d, phi_d, theta_d, psi_d]
-        self._ref_pub.publish(m)
-
     def _on_timer(self) -> None:
         if self._z is None or self._psi_hold is None:
             return
@@ -86,16 +93,23 @@ class DepthControlMission3d(Node):
         target = float(self.get_parameter("target_depth").value)
         w_gain = float(self.get_parameter("w_gain").value)
         w_max = float(self.get_parameter("w_max").value)
-        look_z = float(self.get_parameter("lookahead_z").value)
         tol = float(self.get_parameter("depth_tolerance").value)
+        legacy = bool(self.get_parameter("publish_legacy_heave").value)
+        psi_d = float(self._psi_hold)
+
+        # Fossen outer loop: depth setpoint, level roll/pitch, hold yaw.
+        depth_msg = Float64MultiArray()
+        depth_msg.data = [target, 0.0, 0.0, psi_d]
+        self._depth_ref_pub.publish(depth_msg)
 
         # NED: z positive down. error > 0 ⇒ too deep ⇒ command negative heave (up).
         ez = self._z - target
-        w_d = clamp(-w_gain * ez, -w_max, w_max)
-        theta_d = math.atan2(-ez, max(1e-3, look_z))
-        psi_d = float(self._psi_hold)
+        w_d = clamp(-w_gain * ez, -w_max, w_max) if legacy else 0.0
 
-        self._publish_reference(0.0, 0.0, w_d, 0.0, theta_d, psi_d)
+        ref = Float64MultiArray()
+        # Level hover: do not command pitch into the depth error (fought attitude hold).
+        ref.data = [0.0, 0.0, w_d, 0.0, 0.0, psi_d]
+        self._ref_pub.publish(ref)
 
         if abs(ez) <= tol:
             self._publish_status(
@@ -104,7 +118,7 @@ class DepthControlMission3d(Node):
         else:
             self._publish_status(
                 f"depth_control_3d: approaching depth={self._z:.2f}m target={target:.2f}m "
-                f"err={ez:.3f}m w_d={w_d:.3f}"
+                f"err={ez:.3f}m z_d={target:.2f} w_d={w_d:.3f}"
             )
 
 

@@ -13,23 +13,25 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sbg_driver.msg import SbgEkfQuat, SbgImuData
 from sensor_msgs.msg import Imu, JointState, Range
-from std_msgs.msg import Float32, Float64MultiArray
+from std_msgs.msg import Float64MultiArray
 
 from navigation.ekf_nav import NavEKF
 from navigation.imu_enu_to_ned import imu_enu_to_ned
-from navigation.nav_kinematics import eul_to_rotm, eul_to_quat, quat_to_eul, quat_to_rotm
+from navigation.nav_depth_altitude import (
+    altitude_to_depth,
+    corrected_altitude,
+    floor_cov,
+    tilt_magnitude_rad,
+)
+from navigation.nav_kinematics import eul_to_rotm, eul_to_quat, quat_to_eul, quat_to_rotm, ssa
 from navigation.nav_observations import (
-    jacobian_depth,
     jacobian_dr_position,
     jacobian_dvl,
     jacobian_encoders,
     jacobian_imu_numerical,
-    jacobian_range,
-    predict_depth,
     predict_dr_position,
     predict_dvl_body,
     predict_imu,
-    predict_range,
 )
 from navigation.read_config import read_vessel_data
 
@@ -115,6 +117,27 @@ class NavigationFilterNode(Node):
         self._dvl_dr_initialized = False
         self._dvl_dr_init_time = None
 
+        # Live-run KF: capture body gyro bias at IMU init (raw gyro while quat is level).
+        self._gyro_bias = None  # np.ndarray shape (3,)
+        self._gyro_bias_ready = False
+        self._gyro_bias_sum = np.zeros(3)
+        self._gyro_bias_count = 0
+        self._gyro_bias_samples = int(vessel.get("gyro_bias_samples", 25))
+
+        # Live-run KF: depth from altitude z = alt0 − alt (float ≈ 0).
+        # Per-sensor alt0 (Ping vs DVL mount heights differ).
+        self._depth_from_altitude = bool(vessel.get("depth_from_altitude", True))
+        self._use_dvl_altitude = bool(vessel.get("use_dvl_altitude", True))
+        self._alt0_by_sensor: dict[str, float] = {}
+        self._altitude_origin_set = False
+        self._last_good_z = None
+        self._tilt_gate_rad = float(vessel.get("altitude_tilt_gate_deg", 12.0)) * (np.pi / 180.0)
+        self._altitude_use_cos = bool(vessel.get("altitude_cos_correction", True))
+        self._r_floor_dvl_vel = float(vessel.get("dvl_velocity_r_floor", 1e-4))
+        self._r_floor_dvl_dr = float(vessel.get("dvl_dr_r_floor", 1e-3))
+        self._dvl_dr_xy_only = bool(vessel.get("dvl_dr_xy_only", True))
+        self._ungate_dvl_velocity = bool(vessel.get("ungate_dvl_velocity", True))
+
         self._sbg_latest_quat = None
         self._sbg_quat_lock = threading.Lock()
         self._imu_yaw_lock = threading.Lock()
@@ -149,10 +172,15 @@ class NavigationFilterNode(Node):
         self._has_ping_range = any(
             s.get("sensor_type") == "PING_RANGE" for s in self.vessel["agents"][0]["sensors"]
         )
-        if self._has_ping_range and self.seabed_z_ned is None:
+        if self._has_ping_range and self.seabed_z_ned is None and not self._depth_from_altitude:
             raise ValueError(
-                "vessel_data.yml: pool_depth + dvl_depth_from_surface (or legacy seabed_z_ned) "
-                "required when using sensor_type PING_RANGE."
+                "vessel_data.yml: set depth_from_altitude: true, or provide "
+                "pool_depth + dvl_depth_from_surface (or legacy seabed_z_ned) for PING_RANGE."
+            )
+        if self._depth_from_altitude:
+            self.get_logger().info(
+                "Depth from altitude enabled: body z = alt0 − alt "
+                f"(tilt-gated, cos-corrected); use_dvl_altitude={self._use_dvl_altitude}."
             )
 
         for sensor in self.vessel["agents"][0]["sensors"]:
@@ -227,11 +255,9 @@ class NavigationFilterNode(Node):
                 self.create_subscription(JointState, topic, enc_cb, 10)
 
             elif st == "ARDUINO_DEPTH":
-
-                def ad_cb(msg, s=sensor):
-                    self.arduino_depth_callback(msg, s)
-
-                self.create_subscription(Float32, topic, ad_cb, 10)
+                self.get_logger().warn(
+                    "ARDUINO_DEPTH ignored — pressure is not used in the navigation EKF."
+                )
 
             elif st == "PING_RANGE":
 
@@ -271,7 +297,6 @@ class NavigationFilterNode(Node):
                 "DVL": "/dvl/data",
                 "DVL_DR": "/dvl/position",
                 "encoders": "/actuator_feedback",
-                "ARDUINO_DEPTH": "/auv/depth",
                 "PING_RANGE": "/ping1d/range",
             }
             rel = defaults.get(sensor["sensor_type"], "/sensor")
@@ -303,6 +328,25 @@ class NavigationFilterNode(Node):
                 mahalanobis_gate=self.mahalanobis_gate,
             )
 
+    def _accumulate_gyro_bias(self, gyro_raw: np.ndarray) -> None:
+        if self._gyro_bias_ready:
+            return
+        self._gyro_bias_sum += np.asarray(gyro_raw, dtype=float).reshape(3)
+        self._gyro_bias_count += 1
+        if self._gyro_bias_count >= max(1, self._gyro_bias_samples):
+            self._gyro_bias = self._gyro_bias_sum / float(self._gyro_bias_count)
+            self._gyro_bias_ready = True
+            self.get_logger().info(
+                "Gyro bias captured at IMU init: "
+                f"[{self._gyro_bias[0]:+.4f}, {self._gyro_bias[1]:+.4f}, {self._gyro_bias[2]:+.4f}] rad/s"
+            )
+
+    def _debias_gyro(self, gyro_raw: np.ndarray) -> np.ndarray:
+        g = np.asarray(gyro_raw, dtype=float).reshape(3)
+        if self._gyro_bias is not None:
+            return g - self._gyro_bias
+        return g
+
     def imu_callback(self, msg, sensor):
         imu_quat = np.array([msg.orientation.w, msg.orientation.x, msg.orientation.y, msg.orientation.z])
         imu_eul = quat_to_eul(imu_quat)
@@ -312,15 +356,18 @@ class NavigationFilterNode(Node):
         imu_acc = np.array(
             [msg.linear_acceleration.x, msg.linear_acceleration.y, msg.linear_acceleration.z]
         )
-        imu_omg = np.array(
+        imu_omg_raw = np.array(
             [msg.angular_velocity.x, msg.angular_velocity.y, msg.angular_velocity.z]
         )
+        if self.first_imu_flag or not self._gyro_bias_ready:
+            self._accumulate_gyro_bias(imu_omg_raw)
+        imu_omg = self._debias_gyro(imu_omg_raw)
         imu_acc = imu_acc - quat_to_rotm(imu_quat).T @ np.array([0, 0, -9.81])
         y_imu = np.concatenate((imu_eul, imu_omg, imu_acc))[:, np.newaxis]
 
         r_bs_b = np.array(sensor["sensor_location"])
         Theta_bs = np.array(sensor["sensor_orientation"])
-        R_imu = _imu_covariance_9x9(msg, sensor)
+        R_imu = floor_cov(_imu_covariance_9x9(msg, sensor), 1e-8)
         with self._ekf_lock:
             xv = self.ekf.x.flatten()
             H = jacobian_imu_numerical(xv, r_bs_b, Theta_bs, self.n_state)
@@ -356,8 +403,14 @@ class NavigationFilterNode(Node):
         q = quat_msg.quaternion
         imu_quat = np.array([q.w, q.x, q.y, q.z])
         imu_eul = quat_to_eul(imu_quat)
+        with self._imu_yaw_lock:
+            self._imu_latest_yaw = float(imu_eul[2])
+            self._imu_latest_eul = imu_eul.copy()
 
-        imu_omg = np.array([msg.gyro.x, msg.gyro.y, msg.gyro.z])
+        imu_omg_raw = np.array([msg.gyro.x, msg.gyro.y, msg.gyro.z])
+        if self.first_imu_flag or not self._gyro_bias_ready:
+            self._accumulate_gyro_bias(imu_omg_raw)
+        imu_omg = self._debias_gyro(imu_omg_raw)
         imu_acc = np.array([msg.accel.x, msg.accel.y, msg.accel.z])
         imu_acc = imu_acc - quat_to_rotm(imu_quat).T @ np.array([0, 0, -9.81])
 
@@ -365,7 +418,7 @@ class NavigationFilterNode(Node):
 
         r_bs_b = np.array(sensor["sensor_location"])
         Theta_bs = np.array(sensor["sensor_orientation"])
-        R_imu = self._sbg_imu_covariance(quat_msg, sensor)
+        R_imu = floor_cov(self._sbg_imu_covariance(quat_msg, sensor), 1e-8)
 
         with self._ekf_lock:
             xv = self.ekf.x.flatten()
@@ -413,6 +466,21 @@ class NavigationFilterNode(Node):
         return R
 
     def dvl_a50_callback(self, msg: DVL, sensor: dict):
+        # Altitude→depth only with bottom lock (same report as velocity_valid).
+        if (
+            self._depth_from_altitude
+            and self._use_dvl_altitude
+            and bool(msg.velocity_valid)
+            and np.isfinite(msg.altitude)
+            and float(msg.altitude) > 0.05
+        ):
+            self._altitude_depth_update(
+                float(msg.altitude),
+                sensor,
+                sensor_key="DVL",
+                var=float(sensor.get("default_altitude_variance", 0.002)),
+            )
+
         if not msg.velocity_valid:
             return
         y = np.array([[msg.velocity.x], [msg.velocity.y], [msg.velocity.z]])
@@ -428,6 +496,9 @@ class NavigationFilterNode(Node):
             if fom_scale > 0.0 and msg.fom > 0.0:
                 v = max(v, fom_scale * float(msg.fom) ** 2)
             R = np.eye(3) * v
+        # Live-run: tiny R + Mahalanobis gate rejected DVL forever → free-run Z/vel.
+        R = floor_cov(R, self._r_floor_dvl_vel)
+        gate = None if self._ungate_dvl_velocity else self.mahalanobis_gate
         with self._ekf_lock:
             xv = self.ekf.x.flatten()
             H = jacobian_dvl(xv, r_bs_b, Theta_bs, self.n_state)
@@ -439,7 +510,7 @@ class NavigationFilterNode(Node):
                 h_x,
                 threshold=self.th,
                 imu_ssa=False,
-                mahalanobis_gate=self.mahalanobis_gate,
+                mahalanobis_gate=gate,
             )
 
     def _dvl_dr_to_ned(self, raw: np.ndarray) -> np.ndarray:
@@ -464,14 +535,27 @@ class NavigationFilterNode(Node):
         R = np.eye(3) * (base * scale)
         if sensor.get("use_custom_covariance"):
             R = np.array(sensor["custom_covariance"]["position_covariance"]).reshape(3, 3)
+        R = floor_cov(R, self._r_floor_dvl_dr)
 
         with self._ekf_lock:
             if not self._dvl_dr_initialized:
+                # Defer until IMU attitude + gyro bias are ready (live-run fix).
+                if self.first_imu_flag or not self._gyro_bias_ready:
+                    self.get_logger().warning(
+                        "DVL DR deferred until IMU init + gyro bias are ready.",
+                        throttle_duration_sec=2.0,
+                    )
+                    return
                 # DVL DR attitude is body vs dvl_reset (degrees on /dvl/position).
                 dvl_eul = np.array(
                     [float(msg.roll), float(msg.pitch), float(msg.yaw)],
                     dtype=float,
                 ) * (np.pi / 180.0)
+                # Wrap DR yaw relative to IMU yaw to avoid ±180 jumps at handshake.
+                with self._imu_yaw_lock:
+                    imu_yaw = self._imu_latest_yaw
+                if imu_yaw is not None:
+                    dvl_eul[2] = float(imu_yaw) + ssa(dvl_eul[2] - float(imu_yaw))
                 R_ned_body = None
                 with self._sbg_quat_lock:
                     quat_now = self._sbg_latest_quat
@@ -490,37 +574,45 @@ class NavigationFilterNode(Node):
                     if imu_eul_now is not None:
                         R_ned_body = eul_to_rotm(imu_eul_now)
                 if R_ned_body is None:
-                    self.get_logger().warn(
-                        "DVL DR received before IMU attitude (/imu/data/ned); deferring DR init."
+                    self.get_logger().warning(
+                        "DVL DR received before IMU attitude; deferring DR init.",
+                        throttle_duration_sec=2.0,
                     )
                     return
-                # R_NED←dvl_reset = R_NED←body @ R_body←dvl_reset
-                # with R_dvl_reset←body = eul_to_rotm(dvl_eul)  (same ZYX body→frame).
                 R_dr_body = eul_to_rotm(dvl_eul)
                 self._dvl_dr_origin = y_raw.copy()
                 self._dvl_dr_R_to_ned = R_ned_body @ R_dr_body.T
                 imu_eul_deg = np.degrees(imu_eul_now)
                 dvl_eul_deg = np.degrees(dvl_eul)
                 self.get_logger().info(
-                    "DVL DR→NED (full R): "
+                    "DVL DR→NED (XY-only updates): "
                     f"IMU R/P/Y={imu_eul_deg[0]:.1f}/{imu_eul_deg[1]:.1f}/{imu_eul_deg[2]:.1f}°, "
                     f"DVL R/P/Y={dvl_eul_deg[0]:.1f}/{dvl_eul_deg[1]:.1f}/{dvl_eul_deg[2]:.1f}°"
                 )
                 self._dvl_dr_initialized = True
                 self._dvl_dr_init_time = self.get_clock().now().nanoseconds
                 y_ned = self._dvl_dr_to_ned(y_raw)
-                self.ekf.x[0:3] = y_ned.reshape(3, 1)
+                # Init XY from DR; leave Z to altitude/depth sensors.
+                self.ekf.x[0, 0] = float(y_ned[0])
+                self.ekf.x[1, 0] = float(y_ned[1])
                 if self.first_pos_flag:
                     self.first_pos_flag = False
             else:
                 y_ned = self._dvl_dr_to_ned(y_raw)
-                y = y_ned.reshape(3, 1)
                 if self._dvl_dr_R_to_ned is not None:
                     Rr = self._dvl_dr_R_to_ned
-                    R = Rr @ R @ Rr.T
+                    R = floor_cov(Rr @ R @ Rr.T, self._r_floor_dvl_dr)
                 xv = self.ekf.x.flatten()
                 H = jacobian_dr_position(xv, r_bs_b, Theta_bs, self.n_state)
                 h_x = predict_dr_position(xv, r_bs_b, Theta_bs).reshape(-1, 1)
+                if self._dvl_dr_xy_only:
+                    # Live-run: DR Z corrupted depth/attitude → XY position-only H.
+                    y = y_ned[0:2].reshape(2, 1)
+                    H = H[0:2, :]
+                    h_x = h_x[0:2, :]
+                    R = R[0:2, 0:2]
+                else:
+                    y = y_ned.reshape(3, 1)
                 self.ekf.update(
                     y,
                     H,
@@ -531,51 +623,90 @@ class NavigationFilterNode(Node):
                     mahalanobis_gate=self.mahalanobis_gate,
                 )
 
-    def _depth_measurement_update(self, depth_metres: float, sensor: dict):
-        if not np.isfinite(depth_metres):
-            return
-        sign_scale = float(sensor.get("sign_scale", 1.0))
-        z_off = float(sensor.get("z_offset", 0.0))
-        y = np.array([[sign_scale * depth_metres + z_off - self._dvl_surface_offset]])
-        r_bs_b = np.array(sensor["sensor_location"])
-        Theta_bs = np.array(sensor["sensor_orientation"])
-        var = float(sensor.get("default_variance", 0.05))
-        R = np.array([[var]])
+    def _attitude_for_altitude(self) -> tuple[float, float]:
+        with self._imu_yaw_lock:
+            eul = None if self._imu_latest_eul is None else self._imu_latest_eul.copy()
+        if eul is not None:
+            return float(eul[0]), float(eul[1])
         with self._ekf_lock:
-            xv = self.ekf.x.flatten()
+            return float(self.ekf.x[3, 0]), float(self.ekf.x[4, 0])
 
-            if self.first_pos_flag or self.first_imu_flag:
-                self.ekf.x[2, 0] = float(y[0, 0])
-                if self.first_pos_flag:
-                    self.first_pos_flag = False
-            else:
-                H = jacobian_depth(xv, r_bs_b, Theta_bs, self.n_state)
-                h_x = np.array([[predict_depth(xv, r_bs_b, Theta_bs)]])
-                self.ekf.update(
-                    y,
-                    H,
-                    R,
-                    h_x,
-                    threshold=self.th,
-                    imu_ssa=False,
-                    mahalanobis_gate=self.mahalanobis_gate,
-                )
+    def _altitude_depth_update(
+        self, range_m: float, sensor: dict, *, sensor_key: str, var: float
+    ) -> None:
+        """Altitude → body NED depth: z_body = alt0[sensor] − alt.
 
-    def arduino_depth_callback(self, msg: Float32, sensor: dict):
-        d = float(msg.data)
-        if not np.isfinite(d):
+        Observes state x[2] directly (float origin). Do not use sensor lever-arm
+        depth here — that fought Ping mount offset after zeroing body z at float.
+        """
+        if not self._depth_from_altitude:
             return
-        self._depth_measurement_update(d, sensor)
+        _ = sensor  # mount used only for per-sensor alt0 key / future lever-arm models
+        roll, pitch = self._attitude_for_altitude()
+        tilt = tilt_magnitude_rad(roll, pitch)
+        alt = corrected_altitude(range_m, roll, pitch, use_cos=self._altitude_use_cos)
+        tilted = tilt > self._tilt_gate_rad
+
+        with self._ekf_lock:
+            if sensor_key not in self._alt0_by_sensor:
+                if tilted or self.first_imu_flag:
+                    return
+                self._alt0_by_sensor[sensor_key] = float(alt)
+                if not self._altitude_origin_set:
+                    self.ekf.x[2, 0] = 0.0
+                    self._last_good_z = 0.0
+                    self._altitude_origin_set = True
+                    if self.first_pos_flag:
+                        self.first_pos_flag = False
+                self.get_logger().info(
+                    f"Altitude origin [{sensor_key}] alt0={alt:.3f} m "
+                    f"(float body depth z≈0 once any altimeter locks)"
+                )
+                return
+
+            if tilted:
+                if self._last_good_z is None:
+                    return
+                y = np.array([[float(self._last_good_z)]])
+                R = np.array([[max(var * 25.0, 0.05)]])
+            else:
+                z_meas = altitude_to_depth(self._alt0_by_sensor[sensor_key], alt)
+                self._last_good_z = float(z_meas)
+                y = np.array([[z_meas]])
+                R = np.array([[var]])
+
+            # Body-z observation (matches float zeroing of x[2]).
+            H = np.zeros((1, self.n_state))
+            H[0, 2] = 1.0
+            h_x = np.array([[float(self.ekf.x[2, 0])]])
+            self.ekf.update(
+                y,
+                H,
+                R,
+                h_x,
+                threshold=self.th,
+                imu_ssa=False,
+                mahalanobis_gate=self.mahalanobis_gate,
+            )
 
     def ping_range_callback(self, msg: Range, sensor: dict):
         r = float(msg.range)
         if not np.isfinite(r) or not (float(msg.min_range) <= r <= float(msg.max_range)):
             return
-        z_sb = float(sensor.get("seabed_z_ned", self.seabed_z_ned))
+        var = float(sensor.get("default_variance", 0.04))
+
+        # --- Live-run depth origin: z = alt0 − alt (float ≈ 0) ---
+        if self._depth_from_altitude:
+            self._altitude_depth_update(r, sensor, sensor_key="PING_RANGE", var=var)
+            return
+
+        # Legacy seabed − range path (pool_depth configured).
+        from navigation.nav_observations import jacobian_range, predict_range
+
         r_bs_b = np.array(sensor["sensor_location"])
         Theta_bs = np.array(sensor["sensor_orientation"])
+        z_sb = float(sensor.get("seabed_z_ned", self.seabed_z_ned))
         y = np.array([[r]])
-        var = float(sensor.get("default_variance", 0.04))
         R = np.array([[var]])
         with self._ekf_lock:
             xv = self.ekf.x.flatten()
