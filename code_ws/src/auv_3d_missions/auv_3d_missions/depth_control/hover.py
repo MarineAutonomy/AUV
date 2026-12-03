@@ -30,12 +30,12 @@ class DepthControlMission3d(Node):
 
     Publishes:
       - /guidance/depth_reference  [z_d, phi_d, theta_d, psi_d]
-        → Fossen controller outer depth loop (depth_mode=true)
+        → preferred for auv_3d_pid_control / Fossen (depth closed in the controller)
       - /guidance/reference_3d     [u_d, v_d, w_d, phi_d, theta_d, psi_d]
-        → horizontal/yaw hold; optional legacy heave guidance for auv_3d_control
+        → legacy auv_3d_control only (heave-rate tracking); keep w_d=0 for PID/Fossen
 
-    With Fossen + depth_reference present, Fossen runs its own depth→w→Fz cascade
-    and ignores mission w_d. Level attitude (phi=theta=0), yaw held at first odom.
+    Depth belongs in the controller (kp on z), not as mission→w_d. Legacy w_d exists
+    only for the old velocity-tracking PID + additive mixer.
     """
 
     def __init__(self) -> None:

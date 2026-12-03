@@ -1,0 +1,48 @@
+# Depth-on-z PID + geometry allocation (from dwell_control_fg Nov 2021 wet gains).
+# Mission publishes /guidance/depth_reference [z_d, phi_d, theta_d, psi_d].
+# Do NOT use the legacy additive mixer (auv_3d_control) alongside this node.
+
+controller_pid:
+  ros__parameters:
+    odom_topic: "navigation/odometry"
+    depth_reference_topic: "/guidance/depth_reference"
+    pose_reference_topic: "/guidance/pose_reference"
+    reference_topic: "/guidance/reference_3d"
+    thruster_topic: "/auv/thruster_cmd"
+    axis_cmd_topic: "/control/axis_cmd"
+    rate_hz: 20.0
+    hold_xy: true
+    learn_hydro: true
+    command_timeout_sec: 1.0
+
+    # --- dwell starting gains (retune in water) ---
+    kp_xy: 16.97
+    kd_xy: 0.0
+    kp_z: 10.0
+    kd_z: 0.0
+    ki_z: 0.004
+    heave_bias: 0.0          # +DOWN; raise if positively buoyant
+    z_integral_limit: 50.0
+    kp_yaw: 0.884
+    kd_yaw: 0.530
+    kp_roll: 1.60
+    kd_roll: 0.0
+    ki_roll: 0.05
+    kp_pitch: 0.0
+    kd_pitch: 0.0
+    ki_pitch: 0.05
+    hydro_max: 0.3
+
+    lim_surge: 0.85
+    lim_sway: 0.85
+    lim_heave: 2.50
+    lim_roll: 1.0
+    lim_pitch: 0.20
+    lim_yaw: 0.53
+    thruster_cap: 1.0
+
+    pwm_neutral: 1500
+    pwm_span: 300.0
+    pwm_deadband: 0.0
+    pwm_min: 1200
+    pwm_max: 1800

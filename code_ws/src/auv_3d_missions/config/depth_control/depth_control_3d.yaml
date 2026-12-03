@@ -9,8 +9,7 @@ depth_control_mission_3d:
     target_depth: 1.0
     depth_tolerance: 0.08
 
-    # Legacy auv_3d_control only (depth→w on reference_3d).
-    # Fossen uses depth_reference and ignores this w_d when depth_mode=true.
-    publish_legacy_heave: true
+    # Legacy auv_3d_control only (depth→w). Keep false for auv_3d_pid_control / Fossen.
+    publish_legacy_heave: false
     w_gain: 0.70
     w_max: 0.25
