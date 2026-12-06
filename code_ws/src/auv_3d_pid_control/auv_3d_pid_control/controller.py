@@ -1,7 +1,7 @@
 """Depth-on-z PD/PI + buoyancy (dwell_control_fg Controller).
 
 Mission provides pose/depth setpoints. This module regulates:
-  - world x,y (position hold)
+  - world x,y (position hold) via a SPEED-LIMITED sliding setpoint
   - world z / depth directly (NOT heave-rate tracking)
   - roll, pitch, yaw
 
@@ -9,11 +9,15 @@ Why not heave-rate: the old ROS stack put depth→w in the mission and only
 tracked body velocity in the controller. That splits the depth loop and needs
 a well-tuned outer P. Dwell (and this package) close depth inside control:
   Fz ~ kp_z*(z_d - z) - kd_z*w + ki_z*∫e + heave_bias
+
+Why sliding XY: dumping a multi-metre absolute error into kp_xy saturates
+horizontals for minutes and corrupts DVL/KF. The slide keeps PD error small.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Optional
 
 import numpy as np
 
@@ -23,15 +27,10 @@ def wrap_pi(a: float) -> float:
 
 
 def rot_zyx(roll: float, pitch: float, yaw: float) -> np.ndarray:
-    """Body←world? We need R_nb: body vectors from world, and R such that v_w = R @ v_b.
-
-    ZYX intrinsic = yaw, pitch, roll on body. SciPy from_euler('ZYX',[yaw,pitch,roll])
-    gives R that maps body→world for our NED convention (same as dwell).
-    """
+    """R_nb: body → NED/world (ZYX yaw-pitch-roll)."""
     cr, sr = np.cos(roll), np.sin(roll)
     cp, sp = np.cos(pitch), np.sin(pitch)
     cy, sy = np.cos(yaw), np.sin(yaw)
-    # R_nb (body to NED/world)
     return np.array(
         [
             [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
@@ -96,7 +95,6 @@ class PoseState:
     roll: float = 0.0
     pitch: float = 0.0
     yaw: float = 0.0
-    # body linear / angular rates
     u: float = 0.0
     v: float = 0.0
     w: float = 0.0
@@ -113,15 +111,54 @@ class DepthPidController:
     limits: AxisLimits = field(default_factory=AxisLimits)
     hold_xy: bool = True
     learn_hydro: bool = True
+    # Approach absolute XY at this NED speed (m/s); PD tracks the slide.
+    max_xy_speed: float = 0.20
+    # Extra heave-priority bleed (on top of mission xy_enable).
+    heave_priority_depth: float = 0.25
 
     z_integral: float = 0.0
     c_hat: np.ndarray = field(default_factory=lambda: np.zeros(3))
+    _xy_cmd: Optional[np.ndarray] = None  # sliding NED setpoint
+    _xy_enabled_prev: bool = False
 
     def reset(self) -> None:
         self.z_integral = 0.0
         self.c_hat = np.zeros(3)
+        self._xy_cmd = None
+        self._xy_enabled_prev = False
 
-    def step(self, state: PoseState, ref: PoseRef, dt: float) -> np.ndarray:
+    def _slide_xy(self, state: PoseState, ref: PoseRef, dt: float, xy_enable: bool) -> tuple[float, float]:
+        """Return (x_cmd, y_cmd) for the PD. Resets slide when XY arms."""
+        if not xy_enable or not self.hold_xy:
+            self._xy_cmd = np.array([state.x, state.y], dtype=float)
+            self._xy_enabled_prev = False
+            return float(state.x), float(state.y)
+
+        if self._xy_cmd is None or not self._xy_enabled_prev:
+            self._xy_cmd = np.array([state.x, state.y], dtype=float)
+        self._xy_enabled_prev = True
+
+        goal = np.array([ref.x, ref.y], dtype=float)
+        delta = goal - self._xy_cmd
+        dist = float(np.linalg.norm(delta))
+        if dist < 1e-6 or dt <= 0.0:
+            return float(self._xy_cmd[0]), float(self._xy_cmd[1])
+
+        step = float(self.max_xy_speed) * float(dt)
+        if dist <= step:
+            self._xy_cmd = goal.copy()
+        else:
+            self._xy_cmd = self._xy_cmd + (step / dist) * delta
+        return float(self._xy_cmd[0]), float(self._xy_cmd[1])
+
+    def step(
+        self,
+        state: PoseState,
+        ref: PoseRef,
+        dt: float,
+        *,
+        xy_enable: bool = True,
+    ) -> np.ndarray:
         g = self.gains
         R = rot_zyx(state.roll, state.pitch, state.yaw)  # body → world
         vb = np.array([state.u, state.v, state.w], dtype=float)
@@ -134,17 +171,26 @@ class DepthPidController:
         lim_i = float(g.z_integral_limit)
         self.z_integral = float(np.clip(self.z_integral, -lim_i, lim_i))
 
-        if self.hold_xy:
-            Fx = g.kp_xy * (ref.x - state.x) - g.kd_xy * vw[0]
-            Fy = g.kp_xy * (ref.y - state.y) - g.kd_xy * vw[1]
+        x_cmd, y_cmd = self._slide_xy(state, ref, dt, xy_enable)
+
+        if self.hold_xy and xy_enable:
+            Fx = g.kp_xy * (x_cmd - state.x) - g.kd_xy * vw[0]
+            Fy = g.kp_xy * (y_cmd - state.y) - g.kd_xy * vw[1]
         else:
             Fx = Fy = 0.0
+
         Fz = (
             g.kp_z * ez
             - g.kd_z * vw[2]
             + g.heave_bias
             + g.ki_z * self.z_integral
         )  # + = DOWN
+
+        # Belt-and-braces: bleed XY if depth error is still large.
+        gate = max(float(self.heave_priority_depth), 1e-3)
+        xy_scale = float(np.clip(1.0 - abs(ez) / gate, 0.0, 1.0))
+        Fx *= xy_scale
+        Fy *= xy_scale
 
         f_b = R.T @ np.array([Fx, Fy, Fz], dtype=float)
 
@@ -156,7 +202,6 @@ class DepthPidController:
         pitch_cmd = g.kp_pitch * pitch_err - g.kd_pitch * wb[1]
         yaw_cmd = g.kp_yaw * yaw_err - g.kd_yaw * ww[2]
 
-        # Hydrostatic moment cancel: M ≈ c × g_b, g_b = R^T * down
         gx, gy, gz = R[2, :]
         d_roll = np.array([0.0, gz, -gy])
         d_pitch = np.array([-gz, 0.0, gx])
@@ -166,10 +211,14 @@ class DepthPidController:
             if pitch_held:
                 pitch_cmd -= float(d_pitch @ self.c_hat)
 
+        lim = self.limits.as_array()
+        heave_frac = abs(float(f_b[2])) / max(float(lim[2]), 1e-6)
+        roll_scale = float(np.clip(1.0 - 0.75 * heave_frac, 0.2, 1.0))
+        roll_cmd *= roll_scale
+
         u = np.array(
             [f_b[0], f_b[1], f_b[2], roll_cmd, pitch_cmd, yaw_cmd], dtype=float
         )
-        lim = self.limits.as_array()
         out = np.clip(u, -lim, lim)
 
         if self.learn_hydro and dt > 0.0:

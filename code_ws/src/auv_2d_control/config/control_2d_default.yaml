@@ -1,26 +1,37 @@
-controller_2d:
+# Surface / planar 2D control (no depth). Vertical thrusters stay neutral.
+# Velocity mode: /guidance/reference [u_d, v_d, psi_d] (LOS/ILOS)
+# Pose mode:     /guidance/pose_reference [x_d, y_d, psi_d] (station keeping)
+
+heading_speed_controller:
   ros__parameters:
     odom_topic: "navigation/odometry"
     reference_topic: "/guidance/reference"
+    pose_reference_topic: "/guidance/pose_reference"
     cmd_topic: "/control/cmd_vel"
+    command_timeout_sec: 1.0
 
-    # PID/PID/PID gains (starter values for first water tuning)
-    kp_u: 1.0
-    ki_u: 0.1
-    kd_u: 0.08
-    kp_v: 1.0
-    ki_v: 0.1
-    kd_v: 0.08
-    kp_yaw: 1.5
+    # Wet freeze (surface 2D, with speed FF in controller):
+    #  surge u_d=0.15 → u≈0.15; sway v_d=0.12 → v≈0.13; yaw +30° → ~0° SS
+    kp_u: 1.6
+    ki_u: 0.08
+    kd_u: 0.10
+    kp_v: 1.4
+    ki_v: 0.08
+    kd_v: 0.10
+    # Softer yaw for LOS corner steps (less overshoot / re-correct)
+    kp_yaw: 1.15
     ki_yaw: 0.05
-    kd_yaw: 0.25
+    kd_yaw: 0.55
 
-    # Output limits
-    max_surge_speed: 0.4
-    max_sway_speed: 0.3
-    max_yaw_rate: 0.8
+    # Pose station-keeping (like 3D kp_xy on absolute NED x,y)
+    kp_xy: 0.45
+    kd_xy: 0.55
+    max_xy_speed: 0.20
 
-    # Integrator anti-windup clamp
+    max_surge_speed: 0.30
+    max_sway_speed: 0.20
+    max_yaw_rate: 0.45
+
     u_integral_limit: 0.5
     v_integral_limit: 0.5
     yaw_integral_limit: 0.8
@@ -31,14 +42,12 @@ thruster_allocator_2d:
     thruster_topic: "/auv/thruster_cmd"
 
     pwm_neutral: 1500
-    pwm_min: 1100
-    pwm_max: 1900
+    pwm_min: 1200
+    pwm_max: 1800
 
-    # Mixer gains (cmd_vel -> PWM delta)
-    k_surge_pwm: 300.0
-    k_sway_pwm: 300.0
-    k_yaw_pwm: 220.0
+    k_surge_pwm: 320.0
+    k_sway_pwm: 320.0
+    k_yaw_pwm: 200.0
 
     publish_rate_hz: 20.0
     command_timeout_sec: 0.5
-

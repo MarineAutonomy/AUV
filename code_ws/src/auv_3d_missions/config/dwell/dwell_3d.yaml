@@ -1,7 +1,9 @@
 dwell_mission_3d:
   ros__parameters:
     odom_topic: "navigation/odometry"
-    reference_topic: "/guidance/reference_3d"
+    pose_reference_topic: "/guidance/pose_reference"
+    depth_reference_topic: "/guidance/depth_reference"
+    xy_enable_topic: "/guidance/xy_enable"
     status_topic: "/mission/status"
 
     target_x: 0.0
@@ -12,16 +14,19 @@ dwell_mission_3d:
 
     # Hold level at the point before the first roll cycle
     initial_hold_s: 10.0
-    # Number of (10s hold + roll -45/0/+45) cycles
+    # Number of (hold + roll -45/0/+45) cycles
     cycles: 1
     # Station-keep duration at the start of each cycle (seconds)
     cycle_hold_s: 10.0
     # Time to hold each roll setpoint (seconds)
     roll_hold_s: 4.0
 
+    # Legacy GUI fields (speed is owned by auv_3d_pid_control)
     kp_xy: 0.35
     u_max: 0.30
     v_max: 0.25
     w_gain: 0.70
     w_max: 0.25
     pos_tolerance: 0.15
+    depth_gate: 0.20
+    depth_lost_gate: 0.45

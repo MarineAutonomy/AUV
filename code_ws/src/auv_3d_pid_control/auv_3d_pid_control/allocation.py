@@ -29,10 +29,12 @@ DEFAULT_A = np.array(
         [0.35355, -0.35355, 0.0, 0.0, 0.0, -0.56569],  # 1 FR horiz
         [0.35355, -0.35355, 0.0, 0.0, 0.0, 0.56569],  # 2 RL horiz
         [0.35355, 0.35355, 0.0, 0.0, 0.0, -0.56569],  # 3 RR horiz
-        [0.0, 0.0, -0.25, 1.25, 1.0, 0.0],  # 4 FL vert (pwm+ = UP)
-        [0.0, 0.0, -0.25, -1.25, 1.0, 0.0],  # 5 FR vert
-        [0.0, 0.0, -0.25, 1.25, -1.0, 0.0],  # 6 RL vert
-        [0.0, 0.0, -0.25, -1.25, -1.0, 0.0],  # 7 RR vert
+        # Roll column scaled 1.25→0.40: wet tests showed roll stealing verticals
+        # (L/R alternating PWM / rock) while heave was saturated for buoyancy.
+        [0.0, 0.0, -0.25, 0.40, 1.0, 0.0],  # 4 FL vert (pwm+ = UP)
+        [0.0, 0.0, -0.25, -0.40, 1.0, 0.0],  # 5 FR vert
+        [0.0, 0.0, -0.25, 0.40, -1.0, 0.0],  # 6 RL vert
+        [0.0, 0.0, -0.25, -0.40, -1.0, 0.0],  # 7 RR vert
     ],
     dtype=float,
 )
@@ -58,14 +60,22 @@ def allocate_pwm(
     min_us: int = 1200,
     max_us: int = 1800,
 ) -> AllocResult:
-    """Map axis wrench commands → 8 PWM values with uniform saturation scaling."""
+    """Map axis wrench → PWM.
+
+    Horizontals (0..3) and verticals (4..7) saturate independently so a hard
+    surge/sway command cannot scale down heave (station-keep dive+translate).
+    """
     A = DEFAULT_A if A is None else np.asarray(A, dtype=float)
     u = np.asarray(u_axes, dtype=float).reshape(6)
     norm = A @ u
-    peak = float(np.max(np.abs(norm))) if norm.size else 0.0
-    saturated = peak > float(thruster_cap) + 1e-12
-    if saturated and peak > 1e-12:
-        norm = norm * (float(thruster_cap) / peak)
+    cap = float(thruster_cap)
+    saturated = False
+    for sl in (slice(0, 4), slice(4, 8)):
+        block = norm[sl]
+        peak = float(np.max(np.abs(block))) if block.size else 0.0
+        if peak > cap + 1e-12 and peak > 1e-12:
+            saturated = True
+            norm[sl] = block * (cap / peak)
 
     pwm: list[int] = []
     for c in norm:

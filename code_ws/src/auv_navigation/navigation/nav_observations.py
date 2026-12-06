@@ -83,11 +83,24 @@ def predict_dr_position(x: np.ndarray, r_bs_b: np.ndarray, theta_bs_deg: np.ndar
     return lever_arm_position(x, r_bs_b)
 
 
-def jacobian_dr_position(x: np.ndarray, r_bs_b: np.ndarray, theta_bs_deg: np.ndarray, n_state: int) -> np.ndarray:
-    """Analytic in p; central diff on euler columns only (3 evals per column)."""
+def jacobian_dr_position(
+    x: np.ndarray,
+    r_bs_b: np.ndarray,
+    theta_bs_deg: np.ndarray,
+    n_state: int,
+    *,
+    position_only: bool = False,
+) -> np.ndarray:
+    """Analytic in p; central diff on euler columns only (3 evals per column).
+
+    position_only=True zeros ∂h/∂Θ so XY/Z DR residuals cannot yank attitude
+    (lever-arm coupling was yanking roll/pitch after thrash).
+    """
     x0 = np.asarray(x, dtype=float).flatten()[:n_state].copy()
     H = np.zeros((3, n_state))
     H[0:3, 0:3] = np.eye(3)
+    if position_only:
+        return H
     for j in range(3, 6):
         h = 1e-5
         xp = x0.copy()

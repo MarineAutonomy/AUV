@@ -2,6 +2,7 @@
 """Kinematic EKF for the AUV: same topics/sensors as auv_navigation; filter core in navigation.*."""
 
 import threading
+import time
 
 import numpy as np
 import rclpy
@@ -18,12 +19,20 @@ from std_msgs.msg import Float64MultiArray
 from navigation.ekf_nav import NavEKF
 from navigation.imu_enu_to_ned import imu_enu_to_ned
 from navigation.nav_depth_altitude import (
+    altitude_outlier,
     altitude_to_depth,
     corrected_altitude,
     floor_cov,
     tilt_magnitude_rad,
 )
-from navigation.nav_kinematics import eul_to_rotm, eul_to_quat, quat_to_eul, quat_to_rotm, ssa
+from navigation.nav_kinematics import (
+    eul_to_rotm,
+    eul_to_quat,
+    quat_to_eul,
+    quat_to_rotm,
+    roll_pitch_diverged,
+    ssa,
+)
 from navigation.nav_observations import (
     jacobian_dr_position,
     jacobian_dvl,
@@ -136,7 +145,38 @@ class NavigationFilterNode(Node):
         self._r_floor_dvl_vel = float(vessel.get("dvl_velocity_r_floor", 1e-4))
         self._r_floor_dvl_dr = float(vessel.get("dvl_dr_r_floor", 1e-3))
         self._dvl_dr_xy_only = bool(vessel.get("dvl_dr_xy_only", True))
+        # Zero ∂h/∂Θ on DR so position residuals cannot yank Euler.
+        self._dvl_dr_position_only_h = bool(vessel.get("dvl_dr_position_only_h", True))
         self._ungate_dvl_velocity = bool(vessel.get("ungate_dvl_velocity", True))
+        # DVL DR XY is position truth in the handshake NED frame — do not gate it away.
+        self._ungate_dvl_dr = bool(vessel.get("ungate_dvl_dr", True))
+        # Hard-lock KF North/East to transformed DVL_DR (same idea as force_altitude_depth).
+        self._force_dvl_dr_xy = bool(vessel.get("force_dvl_dr_xy", True))
+        xy_snap = vessel.get("dvl_dr_xy_snap_m", 0.35)
+        self._dvl_dr_xy_snap_m = (
+            None if xy_snap is None or xy_snap is False else float(xy_snap)
+        )
+        # SBG/AHRS is attitude truth — never let gated KF leave roll/pitch stuck.
+        self._force_imu_attitude = bool(vessel.get("force_imu_attitude", True))
+        self._ungate_imu = bool(vessel.get("ungate_imu", True))
+        # Altitude→z must not gate-lock (same failure mode as attitude after thrash).
+        self._ungate_altitude_depth = bool(vessel.get("ungate_altitude_depth", True))
+        self._force_altitude_depth = bool(vessel.get("force_altitude_depth", True))
+        z_snap = vessel.get("altitude_depth_snap_m", 0.5)
+        self._altitude_depth_snap_m = (
+            None if z_snap is None or z_snap is False else float(z_snap)
+        )
+        # Reject DVL/Ping altitude spikes that previously yanked KF z to ~2.7 m mid-dive.
+        self._altitude_max_step_m = float(vessel.get("altitude_max_step_m", 0.35))
+        self._altitude_max_rate_mps = float(vessel.get("altitude_max_rate_mps", 0.80))
+        self._last_alt_by_sensor: dict[str, float] = {}
+        self._last_alt_t_by_sensor: dict[str, float] = {}
+        snap_deg = vessel.get("attitude_snap_deg", 20.0)
+        self._attitude_snap_rad = (
+            None
+            if snap_deg is None or snap_deg is False
+            else float(snap_deg) * (np.pi / 180.0)
+        )
 
         self._sbg_latest_quat = None
         self._sbg_quat_lock = threading.Lock()
@@ -347,6 +387,35 @@ class NavigationFilterNode(Node):
             return g - self._gyro_bias
         return g
 
+    def _imu_gate(self):
+        """Mahalanobis gate for IMU; None when ungated / AHRS-forced."""
+        if self._ungate_imu or self._force_imu_attitude:
+            return None
+        return self.mahalanobis_gate
+
+    def _lock_attitude_to_imu(self, imu_eul: np.ndarray, imu_omg: np.ndarray) -> None:
+        """Write AHRS attitude (+ rates) into the filter so odom cannot stick off IMU."""
+        for i in range(3):
+            self.ekf.x[3 + i, 0] = ssa(float(imu_eul[i]))
+        self.ekf.x[9:12, 0] = np.asarray(imu_omg, dtype=float).reshape(3)
+
+    def _maybe_snap_or_force_attitude(self, imu_eul: np.ndarray, imu_omg: np.ndarray) -> None:
+        if self._force_imu_attitude:
+            self._lock_attitude_to_imu(imu_eul, imu_omg)
+            return
+        if roll_pitch_diverged(
+            float(self.ekf.x[3, 0]),
+            float(self.ekf.x[4, 0]),
+            float(imu_eul[0]),
+            float(imu_eul[1]),
+            self._attitude_snap_rad,
+        ):
+            self.get_logger().warn(
+                "KF roll/pitch diverged from IMU — snapping attitude to AHRS",
+                throttle_duration_sec=2.0,
+            )
+            self._lock_attitude_to_imu(imu_eul, imu_omg)
+
     def imu_callback(self, msg, sensor):
         imu_quat = np.array([msg.orientation.w, msg.orientation.x, msg.orientation.y, msg.orientation.z])
         imu_eul = quat_to_eul(imu_quat)
@@ -391,8 +460,9 @@ class NavigationFilterNode(Node):
                     h_x,
                     threshold=self.th,
                     imu_ssa=True,
-                    mahalanobis_gate=self.mahalanobis_gate,
+                    mahalanobis_gate=self._imu_gate(),
                 )
+                self._maybe_snap_or_force_attitude(imu_eul, imu_omg)
 
     def sbg_imu_callback(self, msg: SbgImuData, sensor: dict):
         with self._sbg_quat_lock:
@@ -443,8 +513,9 @@ class NavigationFilterNode(Node):
                     h_x,
                     threshold=self.th,
                     imu_ssa=True,
-                    mahalanobis_gate=self.mahalanobis_gate,
+                    mahalanobis_gate=self._imu_gate(),
                 )
+                self._maybe_snap_or_force_attitude(imu_eul, imu_omg)
 
     @staticmethod
     def _sbg_imu_covariance(quat_msg: SbgEkfQuat, sensor: dict) -> np.ndarray:
@@ -602,8 +673,32 @@ class NavigationFilterNode(Node):
                 if self._dvl_dr_R_to_ned is not None:
                     Rr = self._dvl_dr_R_to_ned
                     R = floor_cov(Rr @ R @ Rr.T, self._r_floor_dvl_dr)
+
+                # Hard-lock / snap North-East to DVL DR (pool truth in handshake NED).
+                xy_err = float(
+                    np.hypot(
+                        float(self.ekf.x[0, 0]) - float(y_ned[0]),
+                        float(self.ekf.x[1, 0]) - float(y_ned[1]),
+                    )
+                )
+                snap_xy = self._force_dvl_dr_xy or (
+                    self._dvl_dr_xy_snap_m is not None
+                    and xy_err > self._dvl_dr_xy_snap_m
+                )
+                if snap_xy:
+                    # Overwrite North/East with DVL DR; leave velocity to DVL vel updates.
+                    self.ekf.x[0, 0] = float(y_ned[0])
+                    self.ekf.x[1, 0] = float(y_ned[1])
+                    return
+
                 xv = self.ekf.x.flatten()
-                H = jacobian_dr_position(xv, r_bs_b, Theta_bs, self.n_state)
+                H = jacobian_dr_position(
+                    xv,
+                    r_bs_b,
+                    Theta_bs,
+                    self.n_state,
+                    position_only=self._dvl_dr_position_only_h,
+                )
                 h_x = predict_dr_position(xv, r_bs_b, Theta_bs).reshape(-1, 1)
                 if self._dvl_dr_xy_only:
                     # Live-run: DR Z corrupted depth/attitude → XY position-only H.
@@ -613,6 +708,7 @@ class NavigationFilterNode(Node):
                     R = R[0:2, 0:2]
                 else:
                     y = y_ned.reshape(3, 1)
+                gate = None if self._ungate_dvl_dr else self.mahalanobis_gate
                 self.ekf.update(
                     y,
                     H,
@@ -620,7 +716,7 @@ class NavigationFilterNode(Node):
                     h_x,
                     threshold=self.th,
                     imu_ssa=False,
-                    mahalanobis_gate=self.mahalanobis_gate,
+                    mahalanobis_gate=gate,
                 )
 
     def _attitude_for_altitude(self) -> tuple[float, float]:
@@ -647,11 +743,14 @@ class NavigationFilterNode(Node):
         alt = corrected_altitude(range_m, roll, pitch, use_cos=self._altitude_use_cos)
         tilted = tilt > self._tilt_gate_rad
 
+        now = time.monotonic()
         with self._ekf_lock:
             if sensor_key not in self._alt0_by_sensor:
                 if tilted or self.first_imu_flag:
                     return
                 self._alt0_by_sensor[sensor_key] = float(alt)
+                self._last_alt_by_sensor[sensor_key] = float(alt)
+                self._last_alt_t_by_sensor[sensor_key] = now
                 if not self._altitude_origin_set:
                     self.ekf.x[2, 0] = 0.0
                     self._last_good_z = 0.0
@@ -664,6 +763,23 @@ class NavigationFilterNode(Node):
                 )
                 return
 
+            prev_alt = self._last_alt_by_sensor.get(sensor_key)
+            prev_t = self._last_alt_t_by_sensor.get(sensor_key)
+            dt = None if prev_t is None else (now - float(prev_t))
+            if (not tilted) and altitude_outlier(
+                alt,
+                prev_alt,
+                dt,
+                max_step_m=self._altitude_max_step_m,
+                max_rate_mps=self._altitude_max_rate_mps,
+            ):
+                self.get_logger().warn(
+                    f"Altitude outlier [{sensor_key}] alt={alt:.3f} "
+                    f"(prev={prev_alt:.3f}, dt={0.0 if dt is None else dt:.3f}s) — skipped",
+                    throttle_duration_sec=1.0,
+                )
+                return
+
             if tilted:
                 if self._last_good_z is None:
                     return
@@ -672,13 +788,28 @@ class NavigationFilterNode(Node):
             else:
                 z_meas = altitude_to_depth(self._alt0_by_sensor[sensor_key], alt)
                 self._last_good_z = float(z_meas)
+                self._last_alt_by_sensor[sensor_key] = float(alt)
+                self._last_alt_t_by_sensor[sensor_key] = now
                 y = np.array([[z_meas]])
                 R = np.array([[var]])
 
             # Body-z observation (matches float zeroing of x[2]).
+            z_meas = float(y[0, 0])
+            z_err = abs(float(self.ekf.x[2, 0]) - z_meas)
+            snap = self._force_altitude_depth or (
+                self._altitude_depth_snap_m is not None
+                and z_err > self._altitude_depth_snap_m
+            )
+            if snap:
+                # Hard-lock depth to altimeter so gated/free-run Z cannot stick.
+                self.ekf.x[2, 0] = z_meas
+                self.ekf.x[8, 0] = 0.0  # stop integrating bad heave into depth
+                return
+
             H = np.zeros((1, self.n_state))
             H[0, 2] = 1.0
             h_x = np.array([[float(self.ekf.x[2, 0])]])
+            gate = None if self._ungate_altitude_depth else self.mahalanobis_gate
             self.ekf.update(
                 y,
                 H,
@@ -686,7 +817,7 @@ class NavigationFilterNode(Node):
                 h_x,
                 threshold=self.th,
                 imu_ssa=False,
-                mahalanobis_gate=self.mahalanobis_gate,
+                mahalanobis_gate=gate,
             )
 
     def ping_range_callback(self, msg: Range, sensor: dict):

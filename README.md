@@ -28,7 +28,7 @@ Monorepo for **autonomous underwater vehicle (AUV)** software: ROS 2 guidance, n
 | ROS package / folder | Role | Main executables (examples) |
 |----------------------|------|-----------------------------|
 | **`auv_2d_control`** | Planar control: surge/sway and yaw (`u`, `v`, yaw). | `controller_2d`, `thruster_allocator_2d` |
-| **`auv_3d_control`** | Full 6-DOF-style control (`u`, `v`, `w`, roll, pitch, yaw). | `controller_3d`, `thruster_allocator_3d` |
+| **`auv_3d_pid_control`** | Wet 3D depth/pose PID + geometry thruster allocation. | `controller_pid` |
 | **`auv_2d_missions`** | 2D mission guidance (e.g. point tracking). | `point_tracking_mission_2d_los`, `point_tracking_mission_2d_ilos` |
 | **`auv_3d_missions`** | 3D mission guidance. | `point_tracking_mission_3d_los`, `point_tracking_mission_3d_ilos` |
 | **`auv_navigation`** (ROS name: **`navigation`**) | **EKF navigation** — IMU, DVL, dead-reckoning, depth, optional range/encoders; numerically stable update, optional Mahalanobis gating. | `navigation_node` |
@@ -111,8 +111,8 @@ ros2 launch auv_2d_control control_2d.launch.py
 3D:
 
 ```bash
-ros2 launch auv_3d_control control_3d.launch.py
-# optional: params_file:=/path/to/your_control_3d.yaml
+ros2 launch auv_3d_pid_control pid_control.launch.py
+# optional: params_file:=/path/to/your_pid_control.yaml
 ```
 
 Pick **either** 2D **or** 3D to match the mission package you run next.

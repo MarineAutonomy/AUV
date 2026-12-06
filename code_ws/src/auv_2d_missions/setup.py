@@ -26,8 +26,11 @@ setup(
     tests_require=["pytest"],
     entry_points={
         "console_scripts": [
+            # Waypoint / path tracking (LOS, ILOS)
             "point_tracking_mission_2d_ilos = auv_2d_missions.point_tracking.ilos:main",
             "point_tracking_mission_2d_los = auv_2d_missions.point_tracking.los:main",
+            # Station-keeping: hold absolute NED pose (x, y, yaw)
+            "station_keeping_mission_2d = auv_2d_missions.station_keeping.hold:main",
         ],
     },
 )

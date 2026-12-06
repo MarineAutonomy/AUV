@@ -1,7 +1,9 @@
 point_tracking_mission_3d_ilos:
   ros__parameters:
     odom_topic: "navigation/odometry"
-    reference_topic: "/guidance/reference_3d"
+    pose_reference_topic: "/guidance/pose_reference"
+    depth_reference_topic: "/guidance/depth_reference"
+    xy_enable_topic: "/guidance/xy_enable"
     status_topic: "/mission/status"
 
     waypoints_x: [0.0, 1.0, 1.0, 0.0]
@@ -21,4 +23,5 @@ point_tracking_mission_3d_ilos:
     ilos_int_limit_z: 1.5
     w_gain: 0.70
     w_max: 0.25
-
+    depth_gate: 0.25
+    depth_lost_gate: 0.50

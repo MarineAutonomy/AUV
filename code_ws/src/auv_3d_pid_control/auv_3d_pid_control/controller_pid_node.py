@@ -5,9 +5,11 @@ Inputs:
   - navigation/odometry
   - /guidance/depth_reference  [z_d, phi_d, theta_d, psi_d]  (required for depth hold)
   - /guidance/pose_reference   [x_d, y_d, z_d, phi, theta, psi] optional full pose
+  - /guidance/xy_enable        Bool — arm sliding XY (mission sets after depth gate)
   - /guidance/reference_3d     used only for yaw if depth_ref lacks it (legacy)
 
 Depth is regulated HERE (kp_z on z error). Mission should publish z_d, not w_d.
+XY tracks a speed-limited slide toward pose_reference when xy_enable is true.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ import numpy as np
 import rclpy
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
-from std_msgs.msg import Float64MultiArray, Int32MultiArray
+from std_msgs.msg import Bool, Float64MultiArray, Int32MultiArray
 
 from auv_3d_pid_control.allocation import DEFAULT_A, allocate_pwm
 from auv_3d_pid_control.controller import (
@@ -53,6 +55,7 @@ class ControllerPidNode(Node):
         self.declare_parameter("odom_topic", "navigation/odometry")
         self.declare_parameter("depth_reference_topic", "/guidance/depth_reference")
         self.declare_parameter("pose_reference_topic", "/guidance/pose_reference")
+        self.declare_parameter("xy_enable_topic", "/guidance/xy_enable")
         self.declare_parameter("reference_topic", "/guidance/reference_3d")
         self.declare_parameter("thruster_topic", "/auv/thruster_cmd")
         self.declare_parameter("axis_cmd_topic", "/control/axis_cmd")
@@ -60,6 +63,10 @@ class ControllerPidNode(Node):
         self.declare_parameter("hold_xy", True)
         self.declare_parameter("learn_hydro", True)
         self.declare_parameter("command_timeout_sec", 1.0)
+        # If no /guidance/xy_enable yet: False = dive-only until mission arms XY.
+        self.declare_parameter("xy_enable_default", False)
+        self.declare_parameter("max_xy_speed", 0.20)  # NED m/s sliding setpoint
+        self.declare_parameter("heave_priority_depth", 0.25)
 
         # Gains (dwell defaults)
         for name, default in (
@@ -104,6 +111,8 @@ class ControllerPidNode(Node):
             limits=self._load_limits(),
             hold_xy=bool(self.get_parameter("hold_xy").value),
             learn_hydro=bool(self.get_parameter("learn_hydro").value),
+            max_xy_speed=float(self.get_parameter("max_xy_speed").value),
+            heave_priority_depth=float(self.get_parameter("heave_priority_depth").value),
         )
         self._A = DEFAULT_A.copy()
 
@@ -112,6 +121,8 @@ class ControllerPidNode(Node):
         self._ref = PoseRef()
         self._have_depth_ref = False
         self._have_pose_ref = False
+        self._xy_enable = bool(self.get_parameter("xy_enable_default").value)
+        self._have_xy_enable_msg = False
         self._psi_hold: Optional[float] = None
         self._last_ref_t = self.get_clock().now()
         self._last_t = self.get_clock().now()
@@ -135,6 +146,12 @@ class ControllerPidNode(Node):
             Float64MultiArray,
             str(self.get_parameter("pose_reference_topic").value),
             self._on_pose_ref,
+            10,
+        )
+        self.create_subscription(
+            Bool,
+            str(self.get_parameter("xy_enable_topic").value),
+            self._on_xy_enable,
             10,
         )
         self.create_subscription(
@@ -188,6 +205,10 @@ class ControllerPidNode(Node):
         self._ctrl.limits = self._load_limits()
         self._ctrl.hold_xy = bool(self.get_parameter("hold_xy").value)
         self._ctrl.learn_hydro = bool(self.get_parameter("learn_hydro").value)
+        self._ctrl.max_xy_speed = float(self.get_parameter("max_xy_speed").value)
+        self._ctrl.heave_priority_depth = float(
+            self.get_parameter("heave_priority_depth").value
+        )
 
     def _on_odom(self, msg: Odometry) -> None:
         q = msg.pose.pose.orientation
@@ -238,6 +259,10 @@ class ControllerPidNode(Node):
         self._have_depth_ref = True
         self._last_ref_t = self.get_clock().now()
 
+    def _on_xy_enable(self, msg: Bool) -> None:
+        self._xy_enable = bool(msg.data)
+        self._have_xy_enable_msg = True
+
     def _on_legacy_ref(self, msg: Float64MultiArray) -> None:
         # Only borrow yaw if depth_ref did not set attitude; ignore w_d (depth is on z).
         if self._have_depth_ref or len(msg.data) < 6:
@@ -277,7 +302,15 @@ class ControllerPidNode(Node):
         if not self._have_pose_ref and self._xy_origin is not None:
             ref.x, ref.y = self._xy_origin
 
-        u = self._ctrl.step(self._state, ref, dt)
+        # XY arming:
+        #  - SK mission publishes /guidance/xy_enable → use that
+        #  - else legacy depth/pose tools: keep old hold_xy behaviour
+        if self._have_xy_enable_msg:
+            xy_en = self._xy_enable
+        else:
+            xy_en = bool(self.get_parameter("hold_xy").value)
+
+        u = self._ctrl.step(self._state, ref, dt, xy_enable=xy_en)
         axis = Float64MultiArray()
         axis.data = [float(v) for v in u]
         self._axis_pub.publish(axis)

@@ -1,21 +1,23 @@
 station_keeping_mission_3d:
   ros__parameters:
     odom_topic: "navigation/odometry"
-    reference_topic: "/guidance/reference_3d"
+    pose_reference_topic: "/guidance/pose_reference"
+    depth_reference_topic: "/guidance/depth_reference"
+    xy_enable_topic: "/guidance/xy_enable"
     status_topic: "/mission/status"
 
+    # Absolute KF NED (origin = your DVL/nav reset): x=North, y=East, z=Down
     target_x: 0.0
-    target_y: 0.0
+    target_y: -5.0
     target_z: 1.0
-    # Orientation (deg): roll, pitch, yaw — default level, nose North
+
     target_roll_deg: 0.0
     target_pitch_deg: 0.0
     target_yaw_deg: 0.0
+    hold_current_yaw: true
 
-    kp_xy: 0.35
-    u_max: 0.30
-    v_max: 0.25
-    w_gain: 0.70
-    w_max: 0.25
-    lookahead_z: 0.70
-    pos_tolerance: 0.15
+    # Arm XY only after depth is close; drop XY if depth is lost.
+    depth_gate: 0.20
+    depth_lost_gate: 0.45
+    pos_tolerance: 0.30
+    yaw_tolerance_deg: 8.0

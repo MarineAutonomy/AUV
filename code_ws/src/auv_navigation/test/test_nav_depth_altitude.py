@@ -1,6 +1,7 @@
 import numpy as np
 
 from navigation.nav_depth_altitude import (
+    altitude_outlier,
     altitude_to_depth,
     corrected_altitude,
     floor_cov,
@@ -45,3 +46,12 @@ def test_body_z_matches_altitude_delta():
     alt = 1.80
     z_body = altitude_to_depth(alt0, alt)
     assert abs(z_body - 0.6) < 1e-12
+
+
+def test_altitude_outlier_rejects_spike():
+    assert not altitude_outlier(2.00, 2.01, 0.1)
+    # high-rate DVL tiny step must NOT false-reject
+    assert not altitude_outlier(2.005, 1.997, 0.004, max_step_m=0.35, max_rate_mps=0.80)
+    # ~2.7 m depth spike from alt collapse
+    assert altitude_outlier(0.1, 2.00, 0.1, max_step_m=0.35, max_rate_mps=0.80)
+    assert altitude_outlier(1.5, 2.0, 0.2, max_step_m=0.35, max_rate_mps=0.80)

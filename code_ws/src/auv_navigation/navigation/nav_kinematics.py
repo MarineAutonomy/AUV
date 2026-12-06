@@ -15,6 +15,22 @@ def ssa(ang: float, deg: bool = False) -> float:
     return (a + np.pi) % (2 * np.pi) - np.pi
 
 
+def roll_pitch_diverged(
+    est_roll: float,
+    est_pitch: float,
+    imu_roll: float,
+    imu_pitch: float,
+    snap_rad: float,
+) -> bool:
+    """True when KF roll/pitch has left the IMU by more than snap_rad."""
+    if snap_rad is None or not np.isfinite(snap_rad) or snap_rad <= 0.0:
+        return False
+    return (
+        abs(ssa(float(est_roll) - float(imu_roll))) > float(snap_rad)
+        or abs(ssa(float(est_pitch) - float(imu_pitch))) > float(snap_rad)
+    )
+
+
 def clip(value: float, threshold: float) -> float:
     if threshold is None or not np.isfinite(threshold) or threshold == np.inf:
         return value

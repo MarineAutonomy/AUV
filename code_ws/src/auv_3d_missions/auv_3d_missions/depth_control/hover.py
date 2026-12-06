@@ -1,4 +1,4 @@
-"""Depth-hold / hover mission for 3D AUV guidance."""
+"""Depth-hold / hover mission for 3D AUV guidance (auv_3d_pid_control)."""
 
 from __future__ import annotations
 
@@ -10,10 +10,6 @@ from geometry_msgs.msg import Quaternion
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from std_msgs.msg import Float64MultiArray, String
-
-
-def clamp(v: float, lo: float, hi: float) -> float:
-    return max(lo, min(hi, v))
 
 
 def yaw_from_quat(q: Quaternion) -> float:
@@ -30,12 +26,9 @@ class DepthControlMission3d(Node):
 
     Publishes:
       - /guidance/depth_reference  [z_d, phi_d, theta_d, psi_d]
-        → preferred for auv_3d_pid_control / Fossen (depth closed in the controller)
+        → consumed by auv_3d_pid_control (depth closed in the controller)
       - /guidance/reference_3d     [u_d, v_d, w_d, phi_d, theta_d, psi_d]
-        → legacy auv_3d_control only (heave-rate tracking); keep w_d=0 for PID/Fossen
-
-    Depth belongs in the controller (kp on z), not as mission→w_d. Legacy w_d exists
-    only for the old velocity-tracking PID + additive mixer.
+        → u=v=w=0, level attitude, hold yaw (no mission-side heave-rate)
     """
 
     def __init__(self) -> None:
@@ -47,12 +40,7 @@ class DepthControlMission3d(Node):
         self.declare_parameter("status_topic", "/mission/status")
 
         self.declare_parameter("target_depth", 1.0)
-        self.declare_parameter("w_gain", 0.7)
-        self.declare_parameter("w_max", 0.25)
         self.declare_parameter("depth_tolerance", 0.08)
-        # Legacy auv_3d_control path: also put depth→w on reference_3d.
-        # Fossen ignores this when /guidance/depth_reference is present.
-        self.declare_parameter("publish_legacy_heave", True)
 
         odom_topic = str(self.get_parameter("odom_topic").value)
         reference_topic = str(self.get_parameter("reference_topic").value)
@@ -91,26 +79,19 @@ class DepthControlMission3d(Node):
             return
 
         target = float(self.get_parameter("target_depth").value)
-        w_gain = float(self.get_parameter("w_gain").value)
-        w_max = float(self.get_parameter("w_max").value)
         tol = float(self.get_parameter("depth_tolerance").value)
-        legacy = bool(self.get_parameter("publish_legacy_heave").value)
         psi_d = float(self._psi_hold)
 
-        # Fossen outer loop: depth setpoint, level roll/pitch, hold yaw.
         depth_msg = Float64MultiArray()
         depth_msg.data = [target, 0.0, 0.0, psi_d]
         self._depth_ref_pub.publish(depth_msg)
 
-        # NED: z positive down. error > 0 ⇒ too deep ⇒ command negative heave (up).
-        ez = self._z - target
-        w_d = clamp(-w_gain * ez, -w_max, w_max) if legacy else 0.0
-
         ref = Float64MultiArray()
-        # Level hover: do not command pitch into the depth error (fought attitude hold).
-        ref.data = [0.0, 0.0, w_d, 0.0, 0.0, psi_d]
+        # Level hover: depth closed in controller via depth_reference.
+        ref.data = [0.0, 0.0, 0.0, 0.0, 0.0, psi_d]
         self._ref_pub.publish(ref)
 
+        ez = self._z - target
         if abs(ez) <= tol:
             self._publish_status(
                 f"depth_control_3d: holding depth={self._z:.2f}m target={target:.2f}m err={ez:.3f}m"
@@ -118,7 +99,7 @@ class DepthControlMission3d(Node):
         else:
             self._publish_status(
                 f"depth_control_3d: approaching depth={self._z:.2f}m target={target:.2f}m "
-                f"err={ez:.3f}m z_d={target:.2f} w_d={w_d:.3f}"
+                f"err={ez:.3f}m z_d={target:.2f}"
             )
 
 

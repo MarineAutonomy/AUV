@@ -1,3 +1,7 @@
+"""Planar cmd_vel → 8-thruster PWM. Verticals stay neutral (surface 2D)."""
+
+from __future__ import annotations
+
 from typing import List
 
 import rclpy
@@ -12,22 +16,13 @@ def clamp(v: int, lo: int, hi: int) -> int:
 
 class ThrusterAllocator2D(Node):
     """
-    Maps planar command (/control/cmd_vel) to 8-thruster PWM command (/auv/thruster_cmd).
+    Maps /control/cmd_vel → /auv/thruster_cmd.
 
-    Thruster order matches Arduino `processMessage()`:
-      0: thrusterpsfr
-      1: thrustersbfr
-      2: thrusterpsaf
-      3: thrustersbaf
-      4: thrusterpsms1
-      5: thrustersbms1
-      6: thrusterpsms2
-      7: thrustersbms2
+    Channel order (Arduino):
+      0 psfr, 1 sbfr, 2 psaf, 3 sbaf, 4–7 verticals (held at neutral)
 
-    Horizontal mixer is inferred from your RF code (X-drive style):
-      surge pattern: [+ + + +]
-      sway  pattern: [+ - - +]
-      yaw   pattern: [+ - + -]
+    Horizontal X-drive (same sign pattern as proven 3D allocation):
+      surge [+ + + +], sway [+ - - +], yaw [+ - + -]
     """
 
     def __init__(self) -> None:
@@ -37,13 +32,12 @@ class ThrusterAllocator2D(Node):
         self.declare_parameter("thruster_topic", "/auv/thruster_cmd")
 
         self.declare_parameter("pwm_neutral", 1500)
-        self.declare_parameter("pwm_min", 1100)
-        self.declare_parameter("pwm_max", 1900)
+        self.declare_parameter("pwm_min", 1200)
+        self.declare_parameter("pwm_max", 1800)
 
-        # Gains from cmd_vel components to PWM delta.
-        self.declare_parameter("k_surge_pwm", 300.0)
-        self.declare_parameter("k_sway_pwm", 300.0)
-        self.declare_parameter("k_yaw_pwm", 220.0)
+        self.declare_parameter("k_surge_pwm", 280.0)
+        self.declare_parameter("k_sway_pwm", 280.0)
+        self.declare_parameter("k_yaw_pwm", 200.0)
 
         self.declare_parameter("publish_rate_hz", 20.0)
         self.declare_parameter("command_timeout_sec", 0.5)
@@ -56,12 +50,13 @@ class ThrusterAllocator2D(Node):
         rate_hz = float(self.get_parameter("publish_rate_hz").value)
         period = 1.0 / max(1e-3, rate_hz)
 
-        self._sub = self.create_subscription(Twist, cmd_topic, self._on_cmd, 10)
+        self.create_subscription(Twist, cmd_topic, self._on_cmd, 10)
         self._pub = self.create_publisher(Int32MultiArray, thruster_topic, 10)
-        self._timer = self.create_timer(period, self._on_timer)
+        self.create_timer(period, self._on_timer)
 
         self.get_logger().info(
-            f"thruster_allocator_2d started | cmd={cmd_topic} thrusters={thruster_topic}"
+            f"thruster_allocator_2d | cmd={cmd_topic} thrusters={thruster_topic} "
+            f"(verticals fixed neutral)"
         )
 
     def _on_cmd(self, msg: Twist) -> None:
@@ -82,7 +77,6 @@ class ThrusterAllocator2D(Node):
         neutral = int(self.get_parameter("pwm_neutral").value)
         pwm_min = int(self.get_parameter("pwm_min").value)
         pwm_max = int(self.get_parameter("pwm_max").value)
-
         k_surge = float(self.get_parameter("k_surge_pwm").value)
         k_sway = float(self.get_parameter("k_sway_pwm").value)
         k_yaw = float(self.get_parameter("k_yaw_pwm").value)
@@ -91,27 +85,28 @@ class ThrusterAllocator2D(Node):
         dv = k_sway * float(self._last_cmd.linear.y)
         dr = k_yaw * float(self._last_cmd.angular.z)
 
-        # Horizontal thrusters: [psfr, sbfr, psaf, sbaf]
-        t0 = int(round(neutral + du + dv + dr))  # psfr
-        t1 = int(round(neutral + du - dv - dr))  # sbfr
-        t2 = int(round(neutral + du - dv + dr))  # psaf
-        t3 = int(round(neutral + du + dv - dr))  # sbaf
-
-        # Vertical thrusters untouched in 2D mode.
-        t4 = neutral
-        t5 = neutral
-        t6 = neutral
-        t7 = neutral
+        raw = [
+            du + dv + dr,  # 0 FL
+            du - dv - dr,  # 1 FR
+            du - dv + dr,  # 2 RL
+            du + dv - dr,  # 3 RR
+        ]
+        # Soft saturate horizontals together so yaw isn't eaten unevenly.
+        peak = max(abs(v) for v in raw) if raw else 0.0
+        span = float(pwm_max - neutral)
+        if peak > span > 1e-6:
+            scale = span / peak
+            raw = [v * scale for v in raw]
 
         cmd = [
-            clamp(t0, pwm_min, pwm_max),
-            clamp(t1, pwm_min, pwm_max),
-            clamp(t2, pwm_min, pwm_max),
-            clamp(t3, pwm_min, pwm_max),
-            clamp(t4, pwm_min, pwm_max),
-            clamp(t5, pwm_min, pwm_max),
-            clamp(t6, pwm_min, pwm_max),
-            clamp(t7, pwm_min, pwm_max),
+            clamp(int(round(neutral + raw[0])), pwm_min, pwm_max),
+            clamp(int(round(neutral + raw[1])), pwm_min, pwm_max),
+            clamp(int(round(neutral + raw[2])), pwm_min, pwm_max),
+            clamp(int(round(neutral + raw[3])), pwm_min, pwm_max),
+            neutral,
+            neutral,
+            neutral,
+            neutral,
         ]
         self._publish(cmd)
 
@@ -129,4 +124,3 @@ def main(args=None) -> None:
     finally:
         node.destroy_node()
         rclpy.shutdown()
-

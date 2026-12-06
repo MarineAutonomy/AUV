@@ -12,7 +12,10 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 AUV_DIR = os.environ.get("MAV_AUV_DIR", "/workspaces/mavlab")
 
-NUM_RE = re.compile(r"^\s*([a-z_]+):\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)\s*$")
+NUM_RE = re.compile(
+    r"^\s*([a-z_]+):\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)\s*(?:#.*)?$"
+)
+BOOL_RE = re.compile(r"^\s*([a-z_]+):\s*(true|false)\s*(?:#.*)?$", re.IGNORECASE)
 ARR_RE = re.compile(r"^\s*([a-z_]+):\s*\[(.*)\]\s*$")
 SENSOR_RE = re.compile(r"^\s*-\s*sensor_type:\s*([A-Z0-9_]+)\s*$")
 NOISE_RE = re.compile(
@@ -29,17 +32,36 @@ CONTROL_2D_KEYS = [
     "kp_yaw",
     "ki_yaw",
     "kd_yaw",
+    "kp_xy",
+    "kd_xy",
+    "max_xy_speed",
 ]
-CONTROL_3D_KEYS = CONTROL_2D_KEYS + [
-    "kp_w",
-    "ki_w",
-    "kd_w",
+# auv_3d_pid_control (wet 3D path).
+CONTROL_3D_KEYS = [
+    "kp_xy",
+    "kd_xy",
+    "kp_z",
+    "kd_z",
+    "ki_z",
+    "heave_bias",
+    "z_integral_limit",
+    "kp_yaw",
+    "kd_yaw",
     "kp_roll",
-    "ki_roll",
     "kd_roll",
+    "ki_roll",
     "kp_pitch",
-    "ki_pitch",
     "kd_pitch",
+    "ki_pitch",
+    "lim_surge",
+    "lim_sway",
+    "lim_heave",
+    "lim_roll",
+    "lim_pitch",
+    "lim_yaw",
+    "max_xy_speed",
+    "heave_priority_depth",
+    "hydro_max",
 ]
 
 MISSION_META: Dict[str, Dict[str, Any]] = {
@@ -74,10 +96,29 @@ MISSION_META: Dict[str, Dict[str, Any]] = {
             "lookahead",
             "acceptance_radius",
             "switch_alongtrack_margin",
+            "turn_slow_deg",
+            "turn_stop_deg",
+            "corner_slow_dist",
         ],
         "waypoints": ["waypoints_x", "waypoints_y"],
         "dims": 2,
         "start": "waypoints",
+    },
+    "2d_station": {
+        "pattern": "station_keeping_mission_2d",
+        "pkg": "auv_2d_missions",
+        "exe": "station_keeping_mission_2d",
+        "yaml": "code_ws/src/auv_2d_missions/config/station_keeping/station_keeping_2d.yaml",
+        "scalars": [
+            "target_x",
+            "target_y",
+            "target_yaw_deg",
+            "pos_tolerance",
+            "yaw_tolerance_deg",
+        ],
+        "waypoints": [],
+        "dims": 2,
+        "start": "station",
     },
     "3d_ilos": {
         "pattern": "point_tracking_mission_3d_ilos",
@@ -98,6 +139,8 @@ MISSION_META: Dict[str, Dict[str, Any]] = {
             "switch_alongtrack_margin",
             "w_gain",
             "w_max",
+            "depth_gate",
+            "depth_lost_gate",
         ],
         "waypoints": ["waypoints_x", "waypoints_y", "waypoints_z"],
         "dims": 3,
@@ -118,6 +161,8 @@ MISSION_META: Dict[str, Dict[str, Any]] = {
             "switch_alongtrack_margin",
             "w_gain",
             "w_max",
+            "depth_gate",
+            "depth_lost_gate",
         ],
         "waypoints": ["waypoints_x", "waypoints_y", "waypoints_z"],
         "dims": 3,
@@ -130,9 +175,6 @@ MISSION_META: Dict[str, Dict[str, Any]] = {
         "yaml": "code_ws/src/auv_3d_missions/config/depth_control/depth_control_3d.yaml",
         "scalars": [
             "target_depth",
-            "w_gain",
-            "w_max",
-            "lookahead_z",
             "depth_tolerance",
         ],
         "waypoints": [],
@@ -151,13 +193,10 @@ MISSION_META: Dict[str, Dict[str, Any]] = {
             "target_roll_deg",
             "target_pitch_deg",
             "target_yaw_deg",
-            "kp_xy",
-            "u_max",
-            "v_max",
-            "w_gain",
-            "w_max",
-            "lookahead_z",
+            "depth_gate",
+            "depth_lost_gate",
             "pos_tolerance",
+            "yaw_tolerance_deg",
         ],
         "waypoints": [],
         "dims": 3,
@@ -184,6 +223,8 @@ MISSION_META: Dict[str, Dict[str, Any]] = {
             "w_gain",
             "w_max",
             "pos_tolerance",
+            "depth_gate",
+            "depth_lost_gate",
         ],
         "waypoints": [],
         "dims": 3,
@@ -310,7 +351,7 @@ def read_mission_yaml(path: str, scalars: Sequence[str], waypoints: Sequence[str
 
 def control_pattern(is3d: bool) -> str:
     return (
-        "controller_3d|thruster_allocator_3d|control_3d.launch.py"
+        "controller_pid|pid_control.launch.py"
         if is3d
         else "controller_2d|thruster_allocator_2d|control_2d.launch.py"
     )
@@ -319,9 +360,9 @@ def control_pattern(is3d: bool) -> str:
 def control_yaml(is3d: bool) -> str:
     return _path(
         "code_ws/src",
-        "auv_3d_control" if is3d else "auv_2d_control",
+        "auv_3d_pid_control" if is3d else "auv_2d_control",
         "config",
-        "control_3d_default.yaml" if is3d else "control_2d_default.yaml",
+        "pid_control_default.yaml" if is3d else "control_2d_default.yaml",
     )
 
 
@@ -337,9 +378,11 @@ def control_start(is3d: bool) -> Dict[str, Any]:
             "stdout": f"control{'3d' if is3d else '2d'}: already running (skipped start)\n",
             "via": "vehicle-agent",
         }
-    pkg = "auv_3d_control" if is3d else "auv_2d_control"
-    launch = "control_3d.launch.py" if is3d else "control_2d.launch.py"
-    start_detached(f"ros2 launch {pkg} {launch}")
+    pkg = "auv_3d_pid_control" if is3d else "auv_2d_control"
+    launch = "pid_control.launch.py" if is3d else "control_2d.launch.py"
+    # Launch with source-tree YAML so GUI PID saves apply without colcon install sync.
+    params = control_yaml(is3d)
+    start_detached(f"ros2 launch {pkg} {launch} params_file:={params}")
     return {"code": 0, "via": "vehicle-agent"}
 
 
@@ -404,19 +447,30 @@ def mission_start(kind: str, body: Dict[str, Any]) -> Dict[str, Any]:
         try:
             x = float(body.get("x", body.get("target_x")))
             y = float(body.get("y", body.get("target_y")))
-            z = float(body.get("z", body.get("target_z")))
-            roll = float(body.get("roll", body.get("target_roll_deg", 0.0)))
-            pitch = float(body.get("pitch", body.get("target_pitch_deg", 0.0)))
             yaw = float(body.get("yaw", body.get("target_yaw_deg", 0.0)))
         except (TypeError, ValueError) as e:
-            raise ValueError("station keeping requires numeric x, y, z, roll, pitch, yaw") from e
-        cmd = (
-            f"ros2 run {meta['pkg']} {meta['exe']} --ros-args "
-            f"--params-file {params!r} "
-            f"-p target_x:={x:.6f} -p target_y:={y:.6f} -p target_z:={z:.6f} "
-            f"-p target_roll_deg:={roll:.6f} -p target_pitch_deg:={pitch:.6f} "
-            f"-p target_yaw_deg:={yaw:.6f}"
-        )
+            raise ValueError("station keeping requires numeric x, y, yaw") from e
+        if int(meta.get("dims", 3)) == 2:
+            cmd = (
+                f"ros2 run {meta['pkg']} {meta['exe']} --ros-args "
+                f"--params-file {params!r} "
+                f"-p target_x:={x:.6f} -p target_y:={y:.6f} "
+                f"-p target_yaw_deg:={yaw:.6f}"
+            )
+        else:
+            try:
+                z = float(body.get("z", body.get("target_z")))
+                roll = float(body.get("roll", body.get("target_roll_deg", 0.0)))
+                pitch = float(body.get("pitch", body.get("target_pitch_deg", 0.0)))
+            except (TypeError, ValueError) as e:
+                raise ValueError("3D station keeping requires numeric x, y, z, roll, pitch, yaw") from e
+            cmd = (
+                f"ros2 run {meta['pkg']} {meta['exe']} --ros-args "
+                f"--params-file {params!r} "
+                f"-p target_x:={x:.6f} -p target_y:={y:.6f} -p target_z:={z:.6f} "
+                f"-p target_roll_deg:={roll:.6f} -p target_pitch_deg:={pitch:.6f} "
+                f"-p target_yaw_deg:={yaw:.6f}"
+            )
         start_detached(cmd)
         return {"code": 0, "via": "vehicle-agent"}
 
@@ -472,19 +526,25 @@ def mission_stop(kind: str) -> Dict[str, Any]:
     return {"ok": True, "code": 0, "stdout": "", "stderr": "", "via": "vehicle-agent"}
 
 
-def _nav_cmd(use_sim_time: bool) -> str:
+def resolve_vessel_yaml() -> Optional[str]:
+    """Same file nav start and EKF GUI get/set must use."""
     candidates = [
+        _path("code_ws/src/auv_navigation/config/vessel_data.yml"),
+        _path("code_ws/src/auv_navigation/config/vessel_data.example.yml"),
         "/workspaces/mavlab/code_ws/src/auv_navigation/config/vessel_data.yml",
         "/workspaces/mavlab/code_ws/src/auv_navigation/config/vessel_data.example.yml",
         "/home/mavlab/AUV/code_ws/src/auv_navigation/config/vessel_data.yml",
         "/home/mavlab/AUV/code_ws/src/auv_navigation/config/vessel_data.example.yml",
     ]
-    sim = " -p use_sim_time:=true" if use_sim_time else ""
-    vfile = ""
     for p in candidates:
         if os.path.isfile(p):
-            vfile = p
-            break
+            return p
+    return None
+
+
+def _nav_cmd(use_sim_time: bool) -> str:
+    sim = " -p use_sim_time:=true" if use_sim_time else ""
+    vfile = resolve_vessel_yaml()
     if vfile:
         return f"ros2 run auv_navigation navigation_node --ros-args -p vessel_data_file:={vfile}{sim}"
     return f"ros2 run auv_navigation navigation_node --ros-args{sim}"
@@ -548,18 +608,89 @@ def nav_stop() -> Dict[str, Any]:
 
 
 def vessel_yaml_path() -> str:
-    return _path("code_ws/src/auv_navigation/config/vessel_data.example.yml")
+    path = resolve_vessel_yaml()
+    if not path:
+        raise RuntimeError("vessel_data.yml / vessel_data.example.yml not found")
+    return path
+
+
+EKF_TOP_NUM_KEYS = (
+    "mahalanobis_gate",
+    "dvl_dr_xy_snap_m",
+    "attitude_snap_deg",
+    "altitude_depth_snap_m",
+    "altitude_max_step_m",
+    "altitude_max_rate_mps",
+    "dvl_velocity_r_floor",
+    "dvl_dr_r_floor",
+    "gyro_bias_samples",
+    "altitude_tilt_gate_deg",
+    "pool_depth",
+    "dvl_depth_from_surface",
+    "time_step",
+)
+
+EKF_TOP_BOOL_KEYS = (
+    "ungate_dvl_velocity",
+    "ungate_dvl_dr",
+    "force_dvl_dr_xy",
+    "ungate_imu",
+    "force_imu_attitude",
+    "ungate_altitude_depth",
+    "force_altitude_depth",
+    "dvl_dr_xy_only",
+    "dvl_dr_position_only_h",
+    "depth_from_altitude",
+    "use_dvl_altitude",
+    "altitude_cos_correction",
+)
+
+EKF_TOP_NUM_DEFAULTS: Dict[str, float] = {
+    "mahalanobis_gate": 25.0,
+    "dvl_dr_xy_snap_m": 0.35,
+    "attitude_snap_deg": 20.0,
+    "altitude_depth_snap_m": 0.5,
+    "altitude_max_step_m": 0.35,
+    "altitude_max_rate_mps": 0.80,
+    "dvl_velocity_r_floor": 0.0001,
+    "dvl_dr_r_floor": 0.001,
+    "gyro_bias_samples": 25.0,
+    "altitude_tilt_gate_deg": 12.0,
+    "pool_depth": 3.0,
+    "dvl_depth_from_surface": 0.45,
+    "time_step": 0.1,
+}
+
+EKF_TOP_BOOL_DEFAULTS: Dict[str, bool] = {
+    "ungate_dvl_velocity": True,
+    "ungate_dvl_dr": True,
+    "force_dvl_dr_xy": True,
+    "ungate_imu": True,
+    "force_imu_attitude": True,
+    "ungate_altitude_depth": True,
+    "force_altitude_depth": True,
+    "dvl_dr_xy_only": True,
+    "dvl_dr_position_only_h": True,
+    "depth_from_altitude": True,
+    "use_dvl_altitude": True,
+    "altitude_cos_correction": True,
+}
 
 
 def ekf_params_get() -> Dict[str, Any]:
     path = vessel_yaml_path()
     with open(path, "r", encoding="utf-8") as f:
         lines = f.readlines()
-    top: Dict[str, float] = {}
+    top: Dict[str, Any] = {}
     for line in lines:
-        m = NUM_RE.match(line.rstrip("\n"))
-        if m and m.group(1) in ("time_step", "pool_depth", "dvl_depth_from_surface"):
+        ln = line.rstrip("\n")
+        m = NUM_RE.match(ln)
+        if m and m.group(1) in EKF_TOP_NUM_KEYS:
             top[m.group(1)] = float(m.group(2))
+            continue
+        b = BOOL_RE.match(ln)
+        if b and b.group(1) in EKF_TOP_BOOL_KEYS:
+            top[b.group(1)] = b.group(2).lower() == "true"
 
     sensor_ranges: Dict[str, List[int]] = {}
     order: List[str] = []
@@ -597,31 +728,39 @@ def ekf_params_get() -> Dict[str, Any]:
     dvl_dr = read_sensor("DVL_DR")
     ping = read_sensor("PING_RANGE")
     z3 = [0.0, 0.0, 0.0]
-    return {
-        "time_step": float(top.get("time_step", 0.1)),
-        "pool_depth": float(top.get("pool_depth", 3.0)),
-        "dvl_depth_from_surface": float(top.get("dvl_depth_from_surface", 0.45)),
-        "imu_default_gyro_variance": float(imu.get("default_gyro_variance", 0.001)),
-        "imu_default_accel_variance": float(imu.get("default_accel_variance", 0.005)),
-        "arduino_depth_default_variance": float(depth.get("default_variance", 0.005)),
-        "dvl_default_velocity_variance": float(dvl.get("default_velocity_variance", 0.0005)),
-        "dvl_dr_min_position_variance": float(dvl_dr.get("min_position_variance", 0.005)),
-        "dvl_dr_position_variance_scale": float(dvl_dr.get("position_variance_scale", 1.0)),
-        "dvl_dr_drift_rate": float(dvl_dr.get("dr_drift_rate", 0.001)),
-        "ping_range_default_variance": float(ping.get("default_variance", 0.001)),
-        "imu_sbg_sensor_location": [float(x) for x in (imu.get("sensor_location") or z3)],
-        "imu_sbg_sensor_orientation": [float(x) for x in (imu.get("sensor_orientation") or z3)],
-        "arduino_depth_sensor_location": [float(x) for x in (depth.get("sensor_location") or z3)],
-        "arduino_depth_sensor_orientation": [
-            float(x) for x in (depth.get("sensor_orientation") or z3)
-        ],
-        "dvl_sensor_location": [float(x) for x in (dvl.get("sensor_location") or z3)],
-        "dvl_sensor_orientation": [float(x) for x in (dvl.get("sensor_orientation") or z3)],
-        "dvl_dr_sensor_location": [float(x) for x in (dvl_dr.get("sensor_location") or z3)],
-        "dvl_dr_sensor_orientation": [float(x) for x in (dvl_dr.get("sensor_orientation") or z3)],
-        "ping_range_sensor_location": [float(x) for x in (ping.get("sensor_location") or z3)],
-        "ping_range_sensor_orientation": [float(x) for x in (ping.get("sensor_orientation") or z3)],
+    out: Dict[str, Any] = {
+        k: float(top.get(k, EKF_TOP_NUM_DEFAULTS[k])) for k in EKF_TOP_NUM_KEYS
     }
+    out.update({k: bool(top.get(k, EKF_TOP_BOOL_DEFAULTS[k])) for k in EKF_TOP_BOOL_KEYS})
+    out.update(
+        {
+            "imu_default_gyro_variance": float(imu.get("default_gyro_variance", 0.001)),
+            "imu_default_accel_variance": float(imu.get("default_accel_variance", 0.005)),
+            "arduino_depth_default_variance": float(depth.get("default_variance", 0.005)),
+            "arduino_depth_present": bool(depth),
+            "dvl_default_velocity_variance": float(dvl.get("default_velocity_variance", 0.0005)),
+            "dvl_default_altitude_variance": float(dvl.get("default_altitude_variance", 0.002)),
+            "dvl_dr_min_position_variance": float(dvl_dr.get("min_position_variance", 0.0005)),
+            "dvl_dr_position_variance_scale": float(dvl_dr.get("position_variance_scale", 1.0)),
+            "dvl_dr_drift_rate": float(dvl_dr.get("dr_drift_rate", 0.0)),
+            "ping_range_default_variance": float(ping.get("default_variance", 0.001)),
+            "imu_sbg_sensor_location": [float(x) for x in (imu.get("sensor_location") or [0.0, 0.0, -0.3591])],
+            "imu_sbg_sensor_orientation": [float(x) for x in (imu.get("sensor_orientation") or z3)],
+            "arduino_depth_sensor_location": [float(x) for x in (depth.get("sensor_location") or z3)],
+            "arduino_depth_sensor_orientation": [
+                float(x) for x in (depth.get("sensor_orientation") or z3)
+            ],
+            "dvl_sensor_location": [float(x) for x in (dvl.get("sensor_location") or z3)],
+            "dvl_sensor_orientation": [float(x) for x in (dvl.get("sensor_orientation") or z3)],
+            "dvl_dr_sensor_location": [float(x) for x in (dvl_dr.get("sensor_location") or z3)],
+            "dvl_dr_sensor_orientation": [float(x) for x in (dvl_dr.get("sensor_orientation") or z3)],
+            "ping_range_sensor_location": [
+                float(x) for x in (ping.get("sensor_location") or [-0.307062, 0.0, -0.11])
+            ],
+            "ping_range_sensor_orientation": [float(x) for x in (ping.get("sensor_orientation") or z3)],
+        }
+    )
+    return out
 
 
 def ekf_params_set(updates: Dict[str, Any]) -> Dict[str, Any]:
@@ -638,6 +777,16 @@ def ekf_params_set(updates: Dict[str, Any]) -> Dict[str, Any]:
             if m and m.group(1) == key:
                 indent = line[: len(line) - len(line.lstrip())]
                 lines[i] = f"{indent}{key}: {fmt(value)}\n"
+                return True
+        return False
+
+    def update_top_bool(key: str, value: Any) -> bool:
+        want = "true" if bool(value) else "false"
+        for i, line in enumerate(lines):
+            m = BOOL_RE.match(line.rstrip("\n"))
+            if m and m.group(1) == key:
+                indent = line[: len(line) - len(line.lstrip())]
+                lines[i] = f"{indent}{key}: {want}\n"
                 return True
         return False
 
@@ -689,16 +838,45 @@ def ekf_params_set(updates: Dict[str, Any]) -> Dict[str, Any]:
         return update_sensor_array("IMU", key, values) or update_sensor_array("IMU_SBG", key, values)
 
     ok = True
-    ok = update_top("time_step", updates["time_step"]) and ok
-    ok = update_top("pool_depth", updates["pool_depth"]) and ok
-    ok = update_top("dvl_depth_from_surface", updates["dvl_depth_from_surface"]) and ok
+    for key in EKF_TOP_NUM_KEYS:
+        if key in updates:
+            ok = update_top(key, updates[key]) and ok
+    for key in EKF_TOP_BOOL_KEYS:
+        if key in updates:
+            ok = update_top_bool(key, updates[key]) and ok
     ok = update_imu("default_gyro_variance", updates["imu_default_gyro_variance"]) and ok
     ok = update_imu("default_accel_variance", updates["imu_default_accel_variance"]) and ok
-    ok = (
-        update_sensor("ARDUINO_DEPTH", "default_variance", updates["arduino_depth_default_variance"])
-        and ok
-    )
+    # ARDUINO_DEPTH is optional in current vessel YAML (depth often from altitude).
+    if sensor_block("ARDUINO_DEPTH")[0] is not None:
+        if "arduino_depth_default_variance" in updates:
+            ok = (
+                update_sensor(
+                    "ARDUINO_DEPTH", "default_variance", updates["arduino_depth_default_variance"]
+                )
+                and ok
+            )
+        if "arduino_depth_sensor_location" in updates:
+            ok = (
+                update_sensor_array(
+                    "ARDUINO_DEPTH", "sensor_location", updates["arduino_depth_sensor_location"]
+                )
+                and ok
+            )
+        if "arduino_depth_sensor_orientation" in updates:
+            ok = (
+                update_sensor_array(
+                    "ARDUINO_DEPTH",
+                    "sensor_orientation",
+                    updates["arduino_depth_sensor_orientation"],
+                )
+                and ok
+            )
     ok = update_sensor("DVL", "default_velocity_variance", updates["dvl_default_velocity_variance"]) and ok
+    if "dvl_default_altitude_variance" in updates:
+        ok = (
+            update_sensor("DVL", "default_altitude_variance", updates["dvl_default_altitude_variance"])
+            and ok
+        )
     ok = (
         update_sensor("DVL_DR", "min_position_variance", updates["dvl_dr_min_position_variance"]) and ok
     )
@@ -710,18 +888,6 @@ def ekf_params_set(updates: Dict[str, Any]) -> Dict[str, Any]:
     ok = update_sensor("PING_RANGE", "default_variance", updates["ping_range_default_variance"]) and ok
     ok = update_imu_array("sensor_location", updates["imu_sbg_sensor_location"]) and ok
     ok = update_imu_array("sensor_orientation", updates["imu_sbg_sensor_orientation"]) and ok
-    ok = (
-        update_sensor_array(
-            "ARDUINO_DEPTH", "sensor_location", updates["arduino_depth_sensor_location"]
-        )
-        and ok
-    )
-    ok = (
-        update_sensor_array(
-            "ARDUINO_DEPTH", "sensor_orientation", updates["arduino_depth_sensor_orientation"]
-        )
-        and ok
-    )
     ok = update_sensor_array("DVL", "sensor_location", updates["dvl_sensor_location"]) and ok
     ok = update_sensor_array("DVL", "sensor_orientation", updates["dvl_sensor_orientation"]) and ok
     ok = update_sensor_array("DVL_DR", "sensor_location", updates["dvl_dr_sensor_location"]) and ok
@@ -1241,9 +1407,11 @@ def _mission_kind(prefix: str, mode: str) -> str:
             raise ValueError("depth-control is 3D only")
         return "3d_depth"
     if mode == "station-keeping":
-        if prefix != "missions3d":
-            raise ValueError("station-keeping is 3D only")
-        return "3d_station"
+        if prefix == "missions":
+            return "2d_station"
+        if prefix == "missions3d":
+            return "3d_station"
+        raise ValueError("station-keeping requires missions or missions3d")
     if mode == "dwell":
         if prefix != "missions3d":
             raise ValueError("dwell is 3D only")

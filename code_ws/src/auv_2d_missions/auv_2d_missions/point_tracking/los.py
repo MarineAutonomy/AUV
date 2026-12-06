@@ -12,6 +12,16 @@ def normalize_waypoints(xs: List[float], ys: List[float]) -> List[Tuple[float, f
     return [(float(xs[i]), float(ys[i])) for i in range(n)]
 
 
+def wrap_to_pi(angle: float) -> float:
+    return math.atan2(math.sin(angle), math.cos(angle))
+
+
+def yaw_from_quat(x: float, y: float, z: float, w: float) -> float:
+    siny_cosp = 2.0 * (w * z + x * y)
+    cosy_cosp = 1.0 - 2.0 * (y * y + z * z)
+    return math.atan2(siny_cosp, cosy_cosp)
+
+
 class PointTrackingMission2dLos(Node):
     """2D point tracking with simple LOS guidance."""
 
@@ -29,6 +39,10 @@ class PointTrackingMission2dLos(Node):
         self.declare_parameter("u_max", 0.35)
         self.declare_parameter("lookahead", 0.8)
         self.declare_parameter("switch_alongtrack_margin", 0.1)
+        # Corner softener: cut surge while |heading error| is large / near WP.
+        self.declare_parameter("turn_slow_deg", 25.0)
+        self.declare_parameter("turn_stop_deg", 55.0)
+        self.declare_parameter("corner_slow_dist", 1.5)
 
         xs = list(self.get_parameter("waypoints_x").value)
         ys = list(self.get_parameter("waypoints_y").value)
@@ -37,6 +51,7 @@ class PointTrackingMission2dLos(Node):
         self._done = len(self._waypoints) < 2
         self._x: Optional[float] = None
         self._y: Optional[float] = None
+        self._yaw: Optional[float] = None
 
         self._ref_pub = self.create_publisher(Float64MultiArray, str(self.get_parameter("reference_topic").value), 10)
         self._status_pub = self.create_publisher(String, str(self.get_parameter("status_topic").value), 10)
@@ -46,6 +61,8 @@ class PointTrackingMission2dLos(Node):
     def _on_odom(self, msg: Odometry) -> None:
         self._x = float(msg.pose.pose.position.x)
         self._y = float(msg.pose.pose.position.y)
+        q = msg.pose.pose.orientation
+        self._yaw = yaw_from_quat(q.x, q.y, q.z, q.w)
 
     def _publish_reference(self, u_d: float, v_d: float, psi_d: float) -> None:
         m = Float64MultiArray()
@@ -57,12 +74,37 @@ class PointTrackingMission2dLos(Node):
         m.data = text
         self._status_pub.publish(m)
 
+    def _surge_for_turn(self, u_cruise: float, u_min: float, u_max: float, psi_d: float, remain: float) -> float:
+        """Scale surge down for large heading error and near-corner approach."""
+        turn_slow = math.radians(float(self.get_parameter("turn_slow_deg").value))
+        turn_stop = math.radians(float(self.get_parameter("turn_stop_deg").value))
+        corner_dist = max(0.1, float(self.get_parameter("corner_slow_dist").value))
+
+        scale = 1.0
+        if self._yaw is not None:
+            err = abs(wrap_to_pi(psi_d - self._yaw))
+            if err >= turn_stop:
+                scale = 0.0
+            elif err > turn_slow:
+                scale = 1.0 - (err - turn_slow) / max(1e-6, turn_stop - turn_slow)
+
+        if remain < corner_dist:
+            scale *= max(0.0, remain / corner_dist)
+
+        u = u_cruise * scale
+        # Keep u_min only when mostly aligned; allow 0 while turning hard.
+        if scale >= 0.5:
+            u = max(u_min, u)
+        return float(max(0.0, min(u_max, u)))
+
     def _on_timer(self) -> None:
         if self._x is None or self._y is None:
             return
         if self._done:
-            self._publish_reference(0.0, 0.0, 0.0)
-            self._publish_status("point_tracking_2d_los: completed")
+            # Hold last commanded heading (do not snap psi_d to 0).
+            psi_hold = getattr(self, "_psi_hold", 0.0)
+            self._publish_reference(0.0, 0.0, float(psi_hold))
+            self._publish_status("point_tracking_2d_los: completed (holding)")
             return
 
         acceptance = float(self.get_parameter("acceptance_radius").value)
@@ -90,6 +132,7 @@ class PointTrackingMission2dLos(Node):
         rx, ry = self._x - x0, self._y - y0
         e_x = tx * rx + ty * ry
         e_y = -ty * rx + tx * ry
+        remain = seg_len - e_x
 
         if e_x >= seg_len - switch_margin:
             self._idx += 1
@@ -97,15 +140,24 @@ class PointTrackingMission2dLos(Node):
                 xf, yf = self._waypoints[-1]
                 if math.hypot(xf - self._x, yf - self._y) <= acceptance:
                     self._done = True
-                    self._publish_reference(0.0, 0.0, 0.0)
-                    self._publish_status("point_tracking_2d_los: completed")
+                    psi_hold = getattr(self, "_psi_hold", 0.0)
+                    self._publish_reference(0.0, 0.0, float(psi_hold))
+                    self._publish_status("point_tracking_2d_los: completed (holding)")
                 return
             return
 
         chi_path = math.atan2(seg_dy, seg_dx)
         psi_d = chi_path - math.atan2(e_y, max(1e-3, lookahead))
-        self._publish_reference(max(u_min, min(u_max, u_cruise)), 0.0, psi_d)
-        self._publish_status(f"point_tracking_2d_los: leg={i0 + 1}->{i1 + 1}/{len(self._waypoints)} cross={e_y:.2f}m")
+        self._psi_hold = psi_d
+        u_d = self._surge_for_turn(u_cruise, u_min, u_max, psi_d, remain)
+        yaw_err_deg = 0.0
+        if self._yaw is not None:
+            yaw_err_deg = math.degrees(abs(wrap_to_pi(psi_d - self._yaw)))
+        self._publish_reference(u_d, 0.0, psi_d)
+        self._publish_status(
+            f"point_tracking_2d_los: leg={i0 + 1}->{i1 + 1}/{len(self._waypoints)} "
+            f"cross={e_y:.2f}m u={u_d:.2f} yaw_err={yaw_err_deg:.0f}deg"
+        )
 
 
 def main(args=None) -> None:
@@ -116,4 +168,3 @@ def main(args=None) -> None:
     finally:
         node.destroy_node()
         rclpy.shutdown()
-

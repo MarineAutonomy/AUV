@@ -1,0 +1,13 @@
+# 2D station-keeping: ONE absolute NED point — controller holds with kp_xy.
+station_keeping_mission_2d:
+  ros__parameters:
+    odom_topic: "navigation/odometry"
+    pose_reference_topic: "/guidance/pose_reference"
+    status_topic: "/mission/status"
+
+    target_x: 0.0
+    target_y: -5.0
+    target_yaw_deg: 0.0
+
+    pos_tolerance: 0.35
+    yaw_tolerance_deg: 10.0

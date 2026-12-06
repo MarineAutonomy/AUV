@@ -6,10 +6,6 @@ depth_control_mission_3d:
     status_topic: "/mission/status"
 
     # NED z (m), positive down — depth below surface / float origin
+    # Depth loop lives in auv_3d_pid_control via /guidance/depth_reference.
     target_depth: 1.0
     depth_tolerance: 0.08
-
-    # Legacy auv_3d_control only (depth→w). Keep false for auv_3d_pid_control / Fossen.
-    publish_legacy_heave: false
-    w_gain: 0.70
-    w_max: 0.25

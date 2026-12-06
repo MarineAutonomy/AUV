@@ -1,6 +1,6 @@
 # Depth-on-z PID + geometry allocation (from dwell_control_fg Nov 2021 wet gains).
 # Mission publishes /guidance/depth_reference [z_d, phi_d, theta_d, psi_d].
-# Do NOT use the legacy additive mixer (auv_3d_control) alongside this node.
+# Wet 3D control path (auv_3d_pid_control).
 
 controller_pid:
   ros__parameters:
@@ -14,31 +14,37 @@ controller_pid:
     hold_xy: true
     learn_hydro: true
     command_timeout_sec: 1.0
+    xy_enable_topic: "/guidance/xy_enable"
+    # Used only until /guidance/xy_enable is received; then mission owns arming.
+    # Without that topic (legacy depth missions): fall back to hold_xy.
+    xy_enable_default: false
+    max_xy_speed: 0.20         # NED slide toward absolute target (m/s)
+    heave_priority_depth: 0.25
 
     # --- dwell starting gains (retune in water) ---
-    kp_xy: 16.97
-    kd_xy: 0.0
-    kp_z: 10.0
-    kd_z: 0.0
-    ki_z: 0.004
-    heave_bias: 0.0          # +DOWN; raise if positively buoyant
+    kp_xy: 6.0               # wet surge step: 16.97 too hot with lim; 6+kd worked
+    kd_xy: 2.0
+    kp_z: 8.0                # softer P (10 bounced then re-dove hard)
+    kd_z: 3.0                # brake dive/ascent before overshoot rebound
+    ki_z: 0.012              # close ~10 cm shallow steady-state
+    heave_bias: 0.82         # +DOWN; 0.70 held ~0.90 m
     z_integral_limit: 50.0
-    kp_yaw: 0.884
-    kd_yaw: 0.530
+    kp_yaw: 1.40             # wet: 0.884 left ~15° yaw steady-state
+    kd_yaw: 0.60             # a bit more damp after stronger P
     kp_roll: 1.60
-    kd_roll: 0.0
+    kd_roll: 0.45            # was 0 → L/R rock on verticals
     ki_roll: 0.05
-    kp_pitch: 0.0
-    kd_pitch: 0.0
+    kp_pitch: 0.50           # was 0 → nose wandered −2…−5°
+    kd_pitch: 0.20
     ki_pitch: 0.05
     hydro_max: 0.3
 
-    lim_surge: 0.85
-    lim_sway: 0.85
-    lim_heave: 2.50
-    lim_roll: 1.0
-    lim_pitch: 0.20
-    lim_yaw: 0.53
+    lim_surge: 0.55          # soft horizontal authority (basin)
+    lim_sway: 0.55
+    lim_heave: 1.70          # wet freeze: 1.85 overshot; ~0.92 m hold OK
+    lim_roll: 0.35           # was 1.0; roll must not dominate heave on verticals
+    lim_pitch: 0.15          # light; pitch shares verticals with heave
+    lim_yaw: 0.70            # room for stronger yaw P
     thruster_cap: 1.0
 
     pwm_neutral: 1500

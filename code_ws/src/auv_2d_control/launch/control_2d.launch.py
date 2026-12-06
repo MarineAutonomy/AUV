@@ -25,7 +25,7 @@ def generate_launch_description() -> LaunchDescription:
             Node(
                 package="auv_2d_control",
                 executable="controller_2d",
-                name="controller_2d",
+                name="heading_speed_controller",
                 output="screen",
                 parameters=[params_file],
             ),

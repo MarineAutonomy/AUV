@@ -7,19 +7,35 @@
 # (tune per application; comment out or remove to disable gating).
 # DVL *velocity* is ungated by default (ungate_dvl_velocity) — tiny R + gate
 # previously rejected updates forever and free-ran Z.
-mahalanobis_gate: 25.0
+# DVL_DR XY is forced into KF NED (after handshake) — gated/weak DR previously
+# let velocity+mag yaw free-run away from the good DVL map.
+# IMU attitude is forced from AHRS by default — gated IMU updates previously
+# left KF roll/pitch stuck after thrash while SBG stayed level.
+mahalanobis_gate: 25.000000
 ungate_dvl_velocity: true
-dvl_velocity_r_floor: 0.0001
-dvl_dr_r_floor: 0.001
+ungate_dvl_dr: true
+force_dvl_dr_xy: true
+dvl_dr_xy_snap_m: 0.350000
+ungate_imu: true
+force_imu_attitude: true
+attitude_snap_deg: 20.000000
+ungate_altitude_depth: true
+force_altitude_depth: true
+altitude_depth_snap_m: 0.500000
+altitude_max_step_m: 0.350000
+altitude_max_rate_mps: 0.800000
+dvl_velocity_r_floor: 0.000100
+dvl_dr_r_floor: 0.001000
 dvl_dr_xy_only: true
-gyro_bias_samples: 25
+dvl_dr_position_only_h: true
+gyro_bias_samples: 25.000000
 #
 # Depth from altitude (live-run fix): z = alt0 − alt so floating ≈ 0.
 # Prefer this over pool_depth − altitude (which left z≈0.64 while floating).
 # Ping1D and/or DVL altitude (each gets its own alt0 for mount height).
 depth_from_altitude: true
 use_dvl_altitude: true
-altitude_tilt_gate_deg: 12.0
+altitude_tilt_gate_deg: 12.000000
 altitude_cos_correction: true
 #
 # Pool / tank geometry (optional if depth_from_altitude: true):
@@ -27,10 +43,10 @@ altitude_cos_correction: true
 #   dvl_depth_from_surface — how far the DVL is below the water surface when AUV floats (metres)
 #
 # Used for legacy seabed−range depth and optional surface offsets.
-pool_depth: 3
-dvl_depth_from_surface: 0.45
+pool_depth: 3.000000
+dvl_depth_from_surface: 0.450000
 
-time_step: 0.1
+time_step: 0.100000
 gps_datum: [0.0, 0.0, 0.0]
 
 agents:
@@ -48,10 +64,10 @@ agents:
         sensor_topic: /imu/data/ned
         # optional override of ENU input (default /imu/data):
         # enu_topic: /imu/data
-        sensor_location: [0.0, 0.0, -0.3591]
-        sensor_orientation: [0.0, 0.0, 0.0]
-        default_gyro_variance: 0.001
-        default_accel_variance: 0.005
+        sensor_location: [0.000000, 0.000000, -0.359100]
+        sensor_orientation: [0.000000, 0.000000, 0.000000]
+        default_gyro_variance: 0.001000
+        default_accel_variance: 0.005000
       # Legacy: SBG native NED topics (sbg_ros2_driver with use_enu: false)
       # - sensor_type: IMU_SBG
       #   sensor_topic: /sbg/imu_data
@@ -62,19 +78,20 @@ agents:
       #   default_accel_variance: 0.005
       - sensor_type: DVL
         sensor_topic: /dvl/data
-        sensor_location: [0.0, 0.0, 0.0]
-        sensor_orientation: [0.0, 0.0, 0.0]
-        default_velocity_variance: 0.0005
-        default_altitude_variance: 0.002
+        sensor_location: [0.000000, 0.000000, 0.000000]
+        sensor_orientation: [0.000000, 0.000000, 0.000000]
+        default_velocity_variance: 0.000500
+        default_altitude_variance: 0.002000
       - sensor_type: DVL_DR
         sensor_topic: /dvl/position
-        sensor_location: [0.0, 0.0, 0.0]
-        sensor_orientation: [0.0, 0.0, 0.0]
-        min_position_variance: 0.005
-        position_variance_scale: 1.0
-        dr_drift_rate: 0.001
+        sensor_location: [0.000000, 0.000000, 0.000000]
+        sensor_orientation: [0.000000, 0.000000, 0.000000]
+        min_position_variance: 0.000500
+        position_variance_scale: 1.000000
+        # Do not inflate DR R over time — XY is forced anyway when force_dvl_dr_xy.
+        dr_drift_rate: 0.000000
       - sensor_type: PING_RANGE
         sensor_topic: /ping1d/range
-        sensor_location: [-0.307062, 0.0, -0.11]
-        sensor_orientation: [0.0, 0.0, 0.0]
-        default_variance: 0.001
+        sensor_location: [-0.307062, 0.000000, -0.110000]
+        sensor_orientation: [0.000000, 0.000000, 0.000000]
+        default_variance: 0.001000

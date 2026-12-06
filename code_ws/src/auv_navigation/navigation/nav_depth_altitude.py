@@ -22,6 +22,31 @@ def altitude_to_depth(alt0: float, altitude: float) -> float:
     return float(alt0) - float(altitude)
 
 
+def altitude_outlier(
+    alt: float,
+    prev_alt: float | None,
+    dt_s: float | None,
+    *,
+    max_step_m: float = 0.35,
+    max_rate_mps: float = 0.80,
+    min_dt_for_rate_s: float = 0.10,
+) -> bool:
+    """True if this altitude sample should be rejected (spike / impossible rate).
+
+    Rate checks only run for dt >= min_dt_for_rate_s — high-rate DVL (~100–250 Hz)
+    otherwise false-rejects tiny steps (0.008 m / 0.004 s ⇒ 2 m/s).
+    """
+    if prev_alt is None:
+        return False
+    step = abs(float(alt) - float(prev_alt))
+    if step > float(max_step_m):
+        return True
+    if dt_s is not None and float(dt_s) >= float(min_dt_for_rate_s):
+        if step / float(dt_s) > float(max_rate_mps):
+            return True
+    return False
+
+
 def corrected_altitude(range_m: float, roll: float, pitch: float, use_cos: bool = True) -> float:
     r = float(range_m)
     if not use_cos:
