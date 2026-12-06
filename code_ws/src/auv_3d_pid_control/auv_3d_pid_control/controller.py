@@ -280,6 +280,12 @@ class DepthPidController:
                 pitch_cmd -= float(d_pitch @ self.c_hat)
 
         lim = self.limits.as_array()
+        if speed_ref is not None:
+            # Speed mode is bounded by its own max_*_speed (same PWM ceiling as 2D);
+            # lim_surge / lim_sway stay the pose-mode (station keeping) authority.
+            s = self.speed_gains
+            lim[0] = s.max_surge_speed * s.speed_cmd_to_force
+            lim[1] = s.max_sway_speed * s.speed_cmd_to_force
         heave_frac = abs(float(f_b[2])) / max(float(lim[2]), 1e-6)
         roll_scale = float(np.clip(1.0 - 0.75 * heave_frac, 0.2, 1.0))
         roll_cmd *= roll_scale

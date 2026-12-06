@@ -66,8 +66,6 @@ class ControllerPidNode(Node):
         self.declare_parameter("hold_xy", True)
         self.declare_parameter("learn_hydro", True)
         self.declare_parameter("command_timeout_sec", 1.0)
-        # If no /guidance/xy_enable yet: False = dive-only until mission arms XY.
-        self.declare_parameter("xy_enable_default", False)
         self.declare_parameter("max_xy_speed", 0.20)  # NED m/s sliding setpoint
         self.declare_parameter("heave_priority_depth", 0.25)
 
@@ -129,7 +127,7 @@ class ControllerPidNode(Node):
         self._ref = PoseRef()
         self._speed_ref: tuple[float, float] = (0.0, 0.0)
         self._speed_psi = 0.0
-        self._xy_enable = bool(self.get_parameter("xy_enable_default").value)
+        self._xy_enable = False
         self._psi_hold: Optional[float] = None
         self._depth_t: Optional[Time] = None
         self._pose_t: Optional[Time] = None

@@ -134,11 +134,38 @@ def test_speed_mode_waits_for_xy_enable_and_keeps_depth():
     assert u[2] > 0.0
 
 
-def test_speed_mode_respects_surge_limit():
+def test_speed_mode_has_headroom_above_pose_limit():
+    # lim_surge (pose authority) must not cap speed mode: cruise 0.18 still gets PI correction.
     ctrl = _speed_ctrl()
     ctrl.limits = AxisLimits(surge=0.55, sway=0.55)
-    u = ctrl.step(_level_state(0.0), PoseRef(), dt=0.05, xy_enable=True, speed_ref=(0.25, 0.0))
+    st = _level_state(0.0)
+    st.u = 0.10  # under speed at cruise
+    u = ctrl.step(st, PoseRef(), dt=0.05, xy_enable=True, speed_ref=(0.18, 0.0))
+    assert u[0] > 0.55
+    assert u[0] <= 3.0 * 0.30 + 1e-9  # max_surge_speed * speed_cmd_to_force
+
+
+def test_pose_mode_still_capped_by_lim_surge():
+    ctrl = DepthPidController(
+        gains=PidGains(kp_xy=6.0, kp_z=0.0, kp_roll=0.0, kp_yaw=0.0),
+        limits=AxisLimits(surge=0.55, sway=0.55),
+        max_xy_speed=100.0,
+        heave_priority_depth=0.01,
+    )
+    u = ctrl.step(_level_state(0.0), PoseRef(x=5.0), dt=0.05, xy_enable=True)
     assert abs(u[0] - 0.55) < 1e-9
+
+
+def test_speed_mode_full_surge_with_yaw_fits_thrusters():
+    # Max surge + max yaw on horizontals stays under the per-thruster cap (no hidden scaling).
+    ctrl = _speed_ctrl()
+    ctrl.gains.kp_yaw = 1.4
+    ctrl.limits = AxisLimits(surge=0.55, sway=0.55, yaw=0.70)
+    st = _level_state(0.0)
+    u = ctrl.step(st, PoseRef(yaw=1.5), dt=0.05, xy_enable=True, speed_ref=(0.30, 0.0))
+    res = allocate_pwm(u)
+    assert not res.saturated
+    assert max(abs(p - 1500) for p in res.pwm[0:4]) <= 300
 
 
 def test_speed_to_pose_switch_restarts_slide_from_vehicle():

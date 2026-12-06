@@ -17,9 +17,7 @@ controller_pid:
     learn_hydro: true
     command_timeout_sec: 1.0
     xy_enable_topic: "/guidance/xy_enable"
-    # Used only until /guidance/xy_enable is received; then mission owns arming.
-    # Without that topic (legacy depth missions): fall back to hold_xy.
-    xy_enable_default: false
+    # Missions own XY arming via /guidance/xy_enable; without it (depth control) hold_xy applies.
     max_xy_speed: 0.20         # NED slide toward absolute target (m/s)
     heave_priority_depth: 0.25
 
@@ -53,10 +51,10 @@ controller_pid:
     max_surge_speed: 0.30
     max_sway_speed: 0.20
     # 2D cmd → 3D axis force with equal horizontal PWM (320 / (0.35355*300) ≈ 3.0).
-    # lim_surge still caps the force: 0.55 ≈ 2D cmd 0.18.
+    # Speed mode is capped by max_*_speed * this (0.90 / 0.60), not by lim_surge/lim_sway.
     speed_cmd_to_force: 3.0
 
-    lim_surge: 0.55          # soft horizontal authority (basin)
+    lim_surge: 0.55          # soft horizontal authority (basin) — pose mode (SK / dwell)
     lim_sway: 0.55
     lim_heave: 1.70          # wet freeze: 1.85 overshot; ~0.92 m hold OK
     lim_roll: 0.35           # was 1.0; roll must not dominate heave on verticals
