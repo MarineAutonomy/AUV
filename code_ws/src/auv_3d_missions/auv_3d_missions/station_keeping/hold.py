@@ -58,7 +58,6 @@ class StationKeepingMission3d(Node):
         self.declare_parameter("target_roll_deg", 0.0)
         self.declare_parameter("target_pitch_deg", 0.0)
         self.declare_parameter("target_yaw_deg", 0.0)
-        self.declare_parameter("hold_current_yaw", True)
 
         # Enable XY only after depth is close (surface translate fights dive).
         self.declare_parameter("depth_gate", 0.20)
@@ -77,7 +76,6 @@ class StationKeepingMission3d(Node):
         self._y: Optional[float] = None
         self._z: Optional[float] = None
         self._psi: Optional[float] = None
-        self._yaw_hold: Optional[float] = None
         self._xy_enable = False
         self._phase = "DIVE"  # status only: DIVE | GOTO | HOLD
 
@@ -103,19 +101,8 @@ class StationKeepingMission3d(Node):
         self._y = float(msg.pose.pose.position.y)
         self._z = float(msg.pose.pose.position.z)
         self._psi = yaw_from_quat(msg.pose.pose.orientation)
-        if self._yaw_hold is None and self._psi is not None:
-            self._yaw_hold = float(self._psi)
-            if bool(self.get_parameter("hold_current_yaw").value):
-                self.get_logger().info(
-                    f"Holding current yaw={math.degrees(self._yaw_hold):.1f}°"
-                )
 
     def _desired_yaw(self) -> float:
-        if bool(self.get_parameter("hold_current_yaw").value):
-            if self._yaw_hold is not None:
-                return float(self._yaw_hold)
-            if self._psi is not None:
-                return float(self._psi)
         return wrap_pi(math.radians(float(self.get_parameter("target_yaw_deg").value)))
 
     def _update_xy_enable(self, tz: float) -> None:

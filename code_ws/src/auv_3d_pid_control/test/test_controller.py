@@ -2,11 +2,22 @@ import numpy as np
 
 from auv_3d_pid_control.allocation import allocate_pwm
 from auv_3d_pid_control.controller import (
+    AxisLimits,
     DepthPidController,
     PidGains,
     PoseRef,
     PoseState,
+    SpeedGains,
 )
+
+
+def _speed_ctrl(**speed) -> DepthPidController:
+    return DepthPidController(
+        gains=PidGains(kp_xy=6.0, kp_z=0.0, ki_z=0.0, heave_bias=0.0, kp_roll=0.0, kp_yaw=0.0),
+        limits=AxisLimits(surge=5.0, sway=5.0),
+        speed_gains=SpeedGains(**speed),
+        heave_priority_depth=0.25,
+    )
 
 
 def _level_state(z: float = 0.0) -> PoseState:
@@ -85,3 +96,56 @@ def test_sliding_xy_does_not_dump_full_error():
     )
     u_step = ctrl2.step(st, PoseRef(x=5.0, y=0.0, z=0.0), dt=0.05, xy_enable=True)
     assert abs(u_slide[0]) < abs(u_step[0])
+
+
+def test_speed_mode_at_speed_is_pure_feedforward():
+    ctrl = _speed_ctrl()
+    st = _level_state(0.0)
+    st.u = 0.18
+    # Pose target far away must be ignored in speed mode.
+    u = ctrl.step(st, PoseRef(x=50.0, y=50.0), dt=0.05, xy_enable=True, speed_ref=(0.18, 0.0))
+    assert abs(u[0] - 3.0 * 0.18) < 1e-6
+    assert abs(u[1]) < 1e-6
+
+
+def test_speed_mode_matches_2d_horizontal_pwm():
+    # 2D allocator: FL = 1500 + 320*cmd. 3D must give the same PWM for the same cmd.
+    ctrl = _speed_ctrl()
+    st = _level_state(0.0)
+    st.u = 0.15
+    u = ctrl.step(st, PoseRef(), dt=0.05, xy_enable=True, speed_ref=(0.15, 0.0))
+    pwm = allocate_pwm(u).pwm
+    assert all(abs(p - (1500 + 320 * 0.15)) <= 2 for p in pwm[0:4])
+
+
+def test_speed_mode_accelerates_and_clamps():
+    ctrl = _speed_ctrl()
+    st = _level_state(0.0)  # u = 0, want 0.25 → cmd clamps at max_surge_speed
+    u = ctrl.step(st, PoseRef(), dt=0.05, xy_enable=True, speed_ref=(0.25, 0.0))
+    assert abs(u[0] - 3.0 * 0.30) < 1e-6
+
+
+def test_speed_mode_waits_for_xy_enable_and_keeps_depth():
+    ctrl = _speed_ctrl()
+    ctrl.gains.kp_z = 8.0
+    st = _level_state(0.0)
+    u = ctrl.step(st, PoseRef(z=1.0), dt=0.05, xy_enable=False, speed_ref=(0.18, 0.0))
+    assert abs(u[0]) < 1e-9 and abs(u[1]) < 1e-9
+    assert u[2] > 0.0
+
+
+def test_speed_mode_respects_surge_limit():
+    ctrl = _speed_ctrl()
+    ctrl.limits = AxisLimits(surge=0.55, sway=0.55)
+    u = ctrl.step(_level_state(0.0), PoseRef(), dt=0.05, xy_enable=True, speed_ref=(0.25, 0.0))
+    assert abs(u[0] - 0.55) < 1e-9
+
+
+def test_speed_to_pose_switch_restarts_slide_from_vehicle():
+    ctrl = _speed_ctrl()
+    st = _level_state(0.0)
+    st.x = 3.0
+    ctrl.step(st, PoseRef(), dt=0.05, xy_enable=True, speed_ref=(0.18, 0.0))
+    # First pose step after speed mode: slide starts at the vehicle, not at a stale point.
+    u = ctrl.step(st, PoseRef(x=3.0, y=0.0), dt=0.05, xy_enable=True)
+    assert abs(u[0]) < 1e-6 and abs(u[1]) < 1e-6

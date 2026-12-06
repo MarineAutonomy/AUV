@@ -70,13 +70,6 @@ class DwellMission3d(Node):
         self.declare_parameter("cycle_hold_s", 10.0)
         self.declare_parameter("roll_hold_s", 4.0)
 
-        # Legacy velocity gains kept so GUI YAML edits still round-trip.
-        self.declare_parameter("kp_xy", 0.35)
-        self.declare_parameter("u_max", 0.30)
-        self.declare_parameter("v_max", 0.25)
-        self.declare_parameter("w_gain", 0.70)
-        self.declare_parameter("w_max", 0.25)
-        self.declare_parameter("pos_tolerance", 0.15)
         self.declare_parameter("depth_gate", 0.20)
         self.declare_parameter("depth_lost_gate", 0.45)
 

@@ -2,6 +2,7 @@ point_tracking_mission_2d_los:
   ros__parameters:
     odom_topic: "navigation/odometry"
     reference_topic: "/guidance/reference"
+    pose_reference_topic: "/guidance/pose_reference"
     status_topic: "/mission/status"
 
     waypoints_x: [0.0, 1.0, 1.0, 0.0]

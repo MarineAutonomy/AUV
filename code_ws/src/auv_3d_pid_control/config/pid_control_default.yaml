@@ -1,13 +1,15 @@
 # Depth-on-z PID + geometry allocation (from dwell_control_fg Nov 2021 wet gains).
-# Mission publishes /guidance/depth_reference [z_d, phi_d, theta_d, psi_d].
-# Wet 3D control path (auv_3d_pid_control).
+# Wet 3D control path (auv_3d_pid_control). Same XY contract as 2D control:
+#   Pose mode:  /guidance/pose_reference [x,y,z,phi,theta,psi]  (station keeping, dwell)
+#   Speed mode: /guidance/reference [u_d, v_d, psi_d]           (LOS / ILOS)
+# Depth is always closed here on /guidance/depth_reference [z_d, phi_d, theta_d, psi_d].
 
 controller_pid:
   ros__parameters:
     odom_topic: "navigation/odometry"
     depth_reference_topic: "/guidance/depth_reference"
     pose_reference_topic: "/guidance/pose_reference"
-    reference_topic: "/guidance/reference_3d"
+    reference_topic: "/guidance/reference"
     thruster_topic: "/auv/thruster_cmd"
     axis_cmd_topic: "/control/axis_cmd"
     rate_hz: 20.0
@@ -38,6 +40,21 @@ controller_pid:
     kd_pitch: 0.20
     ki_pitch: 0.05
     hydro_max: 0.3
+
+    # --- speed mode (LOS/ILOS): 2D wet gains; NOT yet wet-tested submerged ---
+    kp_u: 1.6
+    ki_u: 0.08
+    kd_u: 0.10
+    kp_v: 1.4
+    ki_v: 0.08
+    kd_v: 0.10
+    u_integral_limit: 0.5
+    v_integral_limit: 0.5
+    max_surge_speed: 0.30
+    max_sway_speed: 0.20
+    # 2D cmd → 3D axis force with equal horizontal PWM (320 / (0.35355*300) ≈ 3.0).
+    # lim_surge still caps the force: 0.55 ≈ 2D cmd 0.18.
+    speed_cmd_to_force: 3.0
 
     lim_surge: 0.55          # soft horizontal authority (basin)
     lim_sway: 0.55

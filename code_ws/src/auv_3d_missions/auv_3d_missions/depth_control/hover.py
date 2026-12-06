@@ -26,16 +26,14 @@ class DepthControlMission3d(Node):
 
     Publishes:
       - /guidance/depth_reference  [z_d, phi_d, theta_d, psi_d]
-        → consumed by auv_3d_pid_control (depth closed in the controller)
-      - /guidance/reference_3d     [u_d, v_d, w_d, phi_d, theta_d, psi_d]
-        → u=v=w=0, level attitude, hold yaw (no mission-side heave-rate)
+        → consumed by auv_3d_pid_control (depth closed in the controller; level
+          attitude, hold yaw; controller holds XY where the mission started)
     """
 
     def __init__(self) -> None:
         super().__init__("depth_control_mission_3d")
 
         self.declare_parameter("odom_topic", "navigation/odometry")
-        self.declare_parameter("reference_topic", "/guidance/reference_3d")
         self.declare_parameter("depth_reference_topic", "/guidance/depth_reference")
         self.declare_parameter("status_topic", "/mission/status")
 
@@ -43,14 +41,12 @@ class DepthControlMission3d(Node):
         self.declare_parameter("depth_tolerance", 0.08)
 
         odom_topic = str(self.get_parameter("odom_topic").value)
-        reference_topic = str(self.get_parameter("reference_topic").value)
         depth_reference_topic = str(self.get_parameter("depth_reference_topic").value)
         status_topic = str(self.get_parameter("status_topic").value)
 
         self._z: Optional[float] = None
         self._psi_hold: Optional[float] = None
 
-        self._ref_pub = self.create_publisher(Float64MultiArray, reference_topic, 10)
         self._depth_ref_pub = self.create_publisher(
             Float64MultiArray, depth_reference_topic, 10
         )
@@ -61,7 +57,7 @@ class DepthControlMission3d(Node):
         self.get_logger().info(
             f"depth_control_mission_3d ready — target_depth="
             f"{float(self.get_parameter('target_depth').value):.3f} m (NED z); "
-            f"publishes {depth_reference_topic} + {reference_topic}"
+            f"publishes {depth_reference_topic}"
         )
 
     def _on_odom(self, msg: Odometry) -> None:
@@ -85,11 +81,6 @@ class DepthControlMission3d(Node):
         depth_msg = Float64MultiArray()
         depth_msg.data = [target, 0.0, 0.0, psi_d]
         self._depth_ref_pub.publish(depth_msg)
-
-        ref = Float64MultiArray()
-        # Level hover: depth closed in controller via depth_reference.
-        ref.data = [0.0, 0.0, 0.0, 0.0, 0.0, psi_d]
-        self._ref_pub.publish(ref)
 
         ez = self._z - target
         if abs(ez) <= tol:

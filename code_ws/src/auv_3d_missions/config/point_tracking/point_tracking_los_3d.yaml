@@ -1,6 +1,7 @@
 point_tracking_mission_3d_los:
   ros__parameters:
     odom_topic: "navigation/odometry"
+    reference_topic: "/guidance/reference"
     pose_reference_topic: "/guidance/pose_reference"
     depth_reference_topic: "/guidance/depth_reference"
     xy_enable_topic: "/guidance/xy_enable"
@@ -10,14 +11,16 @@ point_tracking_mission_3d_los:
     waypoints_y: [0.0, 0.0, 1.0, 1.0]
     waypoints_z: [0.0, 0.2, 0.2, 0.0]
 
-    acceptance_radius: 0.45
-    switch_alongtrack_margin: 0.15
-    u_cruise: 0.25
-    u_min: 0.05
-    u_max: 0.40
-    lookahead_xy: 0.90
-    lookahead_z: 0.70
-    w_gain: 0.70
-    w_max: 0.25
-    depth_gate: 0.25
-    depth_lost_gate: 0.50
+    # Horizontal guidance: same parameters and values as 2D LOS.
+    acceptance_radius: 0.60
+    switch_alongtrack_margin: 0.40
+    u_cruise: 0.18
+    u_min: 0.04
+    u_max: 0.28
+    lookahead: 1.40
+    turn_slow_deg: 25.0
+    turn_stop_deg: 55.0
+    corner_slow_dist: 1.5
+    # Depth gate: same as 3D station keeping.
+    depth_gate: 0.20
+    depth_lost_gate: 0.45

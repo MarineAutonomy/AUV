@@ -1,8 +1,10 @@
 """Depth-on-z PD/PI + buoyancy (dwell_control_fg Controller).
 
 Mission provides pose/depth setpoints. This module regulates:
-  - world x,y (position hold) via a SPEED-LIMITED sliding setpoint
-  - world z / depth directly (NOT heave-rate tracking)
+  - XY in one of two modes (same contract as the 2D heading_speed_controller):
+      pose mode:  world x,y via a SPEED-LIMITED sliding setpoint (station keeping)
+      speed mode: body surge/sway speed u_d, v_d (LOS / ILOS point tracking)
+  - world z / depth directly (NOT heave-rate tracking), in both modes
   - roll, pitch, yaw
 
 Why not heave-rate: the old ROS stack put depth→w in the mission and only
@@ -62,6 +64,29 @@ class PidGains:
 
 
 @dataclass
+class SpeedGains:
+    """Body surge/sway speed loop: same law, gains and units as 2D heading_speed_controller.
+
+    cmd = u_d + kp*e + ki*∫e + kd*de/dt (clamped to max_*_speed) is a 2D-style
+    normalised command; speed_cmd_to_force maps it to a 3D axis force so the
+    horizontal thrusters see the same PWM as the 2D stack for the same cmd
+    (2D k_surge_pwm=320 µs/unit; 3D 0.35355*pwm_span=106 µs/unit → ≈3.0).
+    """
+
+    kp_u: float = 1.6
+    ki_u: float = 0.08
+    kd_u: float = 0.10
+    kp_v: float = 1.4
+    ki_v: float = 0.08
+    kd_v: float = 0.10
+    u_integral_limit: float = 0.5
+    v_integral_limit: float = 0.5
+    max_surge_speed: float = 0.30
+    max_sway_speed: float = 0.20
+    speed_cmd_to_force: float = 3.0
+
+
+@dataclass
 class AxisLimits:
     surge: float = 0.85
     sway: float = 0.85
@@ -109,6 +134,7 @@ class DepthPidController:
 
     gains: PidGains = field(default_factory=PidGains)
     limits: AxisLimits = field(default_factory=AxisLimits)
+    speed_gains: SpeedGains = field(default_factory=SpeedGains)
     hold_xy: bool = True
     learn_hydro: bool = True
     # Approach absolute XY at this NED speed (m/s); PD tracks the slide.
@@ -120,12 +146,44 @@ class DepthPidController:
     c_hat: np.ndarray = field(default_factory=lambda: np.zeros(3))
     _xy_cmd: Optional[np.ndarray] = None  # sliding NED setpoint
     _xy_enabled_prev: bool = False
+    _int_u: float = 0.0
+    _int_v: float = 0.0
+    _prev_eu: Optional[float] = None
+    _prev_ev: Optional[float] = None
 
     def reset(self) -> None:
         self.z_integral = 0.0
         self.c_hat = np.zeros(3)
         self._xy_cmd = None
         self._xy_enabled_prev = False
+        self._reset_speed()
+
+    def _reset_speed(self) -> None:
+        self._int_u = self._int_v = 0.0
+        self._prev_eu = self._prev_ev = None
+
+    def _speed_xy(
+        self, state: PoseState, speed_ref: tuple[float, float], dt: float, xy_enable: bool
+    ) -> tuple[float, float]:
+        """Body (surge, sway) force from the 2D speed law; zero until XY is armed."""
+        if not xy_enable:
+            self._reset_speed()
+            return 0.0, 0.0
+        s = self.speed_gains
+        u_d, v_d = float(speed_ref[0]), float(speed_ref[1])
+        eu = u_d - float(state.u)
+        ev = v_d - float(state.v)
+        h = max(float(dt), 1e-3)
+        self._int_u = float(np.clip(self._int_u + eu * h, -s.u_integral_limit, s.u_integral_limit))
+        self._int_v = float(np.clip(self._int_v + ev * h, -s.v_integral_limit, s.v_integral_limit))
+        deu = 0.0 if self._prev_eu is None else (eu - self._prev_eu) / h
+        dev = 0.0 if self._prev_ev is None else (ev - self._prev_ev) / h
+        self._prev_eu, self._prev_ev = eu, ev
+        cu = u_d + s.kp_u * eu + s.ki_u * self._int_u + s.kd_u * deu
+        cv = v_d + s.kp_v * ev + s.ki_v * self._int_v + s.kd_v * dev
+        cu = float(np.clip(cu, -s.max_surge_speed, s.max_surge_speed))
+        cv = float(np.clip(cv, -s.max_sway_speed, s.max_sway_speed))
+        return s.speed_cmd_to_force * cu, s.speed_cmd_to_force * cv
 
     def _slide_xy(self, state: PoseState, ref: PoseRef, dt: float, xy_enable: bool) -> tuple[float, float]:
         """Return (x_cmd, y_cmd) for the PD. Resets slide when XY arms."""
@@ -158,7 +216,9 @@ class DepthPidController:
         dt: float,
         *,
         xy_enable: bool = True,
+        speed_ref: Optional[tuple[float, float]] = None,
     ) -> np.ndarray:
+        """speed_ref=(u_d, v_d) selects speed mode for XY; None = pose mode (ref.x, ref.y)."""
         g = self.gains
         R = rot_zyx(state.roll, state.pitch, state.yaw)  # body → world
         vb = np.array([state.u, state.v, state.w], dtype=float)
@@ -171,13 +231,19 @@ class DepthPidController:
         lim_i = float(g.z_integral_limit)
         self.z_integral = float(np.clip(self.z_integral, -lim_i, lim_i))
 
-        x_cmd, y_cmd = self._slide_xy(state, ref, dt, xy_enable)
-
-        if self.hold_xy and xy_enable:
-            Fx = g.kp_xy * (x_cmd - state.x) - g.kd_xy * vw[0]
-            Fy = g.kp_xy * (y_cmd - state.y) - g.kd_xy * vw[1]
+        Fx = Fy = 0.0  # world-frame pose-mode force
+        Fu = Fv = 0.0  # body-frame speed-mode force
+        if speed_ref is not None:
+            # Next pose-mode entry restarts the slide from wherever the vehicle is.
+            self._xy_cmd = None
+            self._xy_enabled_prev = False
+            Fu, Fv = self._speed_xy(state, speed_ref, dt, xy_enable)
         else:
-            Fx = Fy = 0.0
+            self._reset_speed()
+            x_cmd, y_cmd = self._slide_xy(state, ref, dt, xy_enable)
+            if self.hold_xy and xy_enable:
+                Fx = g.kp_xy * (x_cmd - state.x) - g.kd_xy * vw[0]
+                Fy = g.kp_xy * (y_cmd - state.y) - g.kd_xy * vw[1]
 
         Fz = (
             g.kp_z * ez
@@ -193,6 +259,8 @@ class DepthPidController:
         Fy *= xy_scale
 
         f_b = R.T @ np.array([Fx, Fy, Fz], dtype=float)
+        f_b[0] += Fu * xy_scale
+        f_b[1] += Fv * xy_scale
 
         roll_err = wrap_pi(ref.roll - state.roll)
         pitch_err = wrap_pi(ref.pitch - state.pitch)

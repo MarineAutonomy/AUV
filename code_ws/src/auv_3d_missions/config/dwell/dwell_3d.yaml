@@ -21,12 +21,6 @@ dwell_mission_3d:
     # Time to hold each roll setpoint (seconds)
     roll_hold_s: 4.0
 
-    # Legacy GUI fields (speed is owned by auv_3d_pid_control)
-    kp_xy: 0.35
-    u_max: 0.30
-    v_max: 0.25
-    w_gain: 0.70
-    w_max: 0.25
-    pos_tolerance: 0.15
+    # Arm XY only after depth is close; drop XY if depth is lost (same as station keeping).
     depth_gate: 0.20
     depth_lost_gate: 0.45

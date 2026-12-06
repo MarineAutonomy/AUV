@@ -3,13 +3,14 @@
 
 Inputs:
   - navigation/odometry
-  - /guidance/depth_reference  [z_d, phi_d, theta_d, psi_d]  (required for depth hold)
-  - /guidance/pose_reference   [x_d, y_d, z_d, phi, theta, psi] optional full pose
-  - /guidance/xy_enable        Bool — arm sliding XY (mission sets after depth gate)
-  - /guidance/reference_3d     used only for yaw if depth_ref lacks it (legacy)
+  - /guidance/depth_reference  [z_d, phi_d, theta_d, psi_d]  (depth target)
+  - /guidance/pose_reference   [x_d, y_d, z_d, phi, theta, psi] (pose mode: SK / dwell)
+  - /guidance/reference        [u_d, v_d, psi_d]  (speed mode: LOS / ILOS, as 2D)
+  - /guidance/xy_enable        Bool — arm XY (mission sets after depth gate)
 
-Depth is regulated HERE (kp_z on z error). Mission should publish z_d, not w_d.
-XY tracks a speed-limited slide toward pose_reference when xy_enable is true.
+Depth is regulated HERE (kp_z on z error) in every mode; missions publish z_d, not w_d.
+XY mode, same rule as the 2D controller: fresh pose_reference wins, else a fresh
+speed reference, else (depth control) hold XY where that mission started.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ import numpy as np
 import rclpy
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
+from rclpy.time import Time
 from std_msgs.msg import Bool, Float64MultiArray, Int32MultiArray
 
 from auv_3d_pid_control.allocation import DEFAULT_A, allocate_pwm
@@ -30,6 +32,7 @@ from auv_3d_pid_control.controller import (
     PidGains,
     PoseRef,
     PoseState,
+    SpeedGains,
 )
 
 
@@ -56,7 +59,7 @@ class ControllerPidNode(Node):
         self.declare_parameter("depth_reference_topic", "/guidance/depth_reference")
         self.declare_parameter("pose_reference_topic", "/guidance/pose_reference")
         self.declare_parameter("xy_enable_topic", "/guidance/xy_enable")
-        self.declare_parameter("reference_topic", "/guidance/reference_3d")
+        self.declare_parameter("reference_topic", "/guidance/reference")
         self.declare_parameter("thruster_topic", "/auv/thruster_cmd")
         self.declare_parameter("axis_cmd_topic", "/control/axis_cmd")
         self.declare_parameter("rate_hz", 20.0)
@@ -89,6 +92,11 @@ class ControllerPidNode(Node):
         ):
             self.declare_parameter(name, default)
 
+        # Speed mode (2D heading_speed_controller law and wet gains)
+        _sg = SpeedGains()
+        for name in SpeedGains.__dataclass_fields__:
+            self.declare_parameter(name, float(getattr(_sg, name)))
+
         for name, default in (
             ("lim_surge", 0.85),
             ("lim_sway", 0.85),
@@ -109,6 +117,7 @@ class ControllerPidNode(Node):
         self._ctrl = DepthPidController(
             gains=self._load_gains(),
             limits=self._load_limits(),
+            speed_gains=self._load_speed_gains(),
             hold_xy=bool(self.get_parameter("hold_xy").value),
             learn_hydro=bool(self.get_parameter("learn_hydro").value),
             max_xy_speed=float(self.get_parameter("max_xy_speed").value),
@@ -117,14 +126,17 @@ class ControllerPidNode(Node):
         self._A = DEFAULT_A.copy()
 
         self._state: Optional[PoseState] = None
-        self._xy_origin: Optional[tuple[float, float]] = None
         self._ref = PoseRef()
-        self._have_depth_ref = False
-        self._have_pose_ref = False
+        self._speed_ref: tuple[float, float] = (0.0, 0.0)
+        self._speed_psi = 0.0
         self._xy_enable = bool(self.get_parameter("xy_enable_default").value)
-        self._have_xy_enable_msg = False
         self._psi_hold: Optional[float] = None
-        self._last_ref_t = self.get_clock().now()
+        self._depth_t: Optional[Time] = None
+        self._pose_t: Optional[Time] = None
+        self._speed_t: Optional[Time] = None
+        self._xy_enable_t: Optional[Time] = None
+        self._depth_only_xy: Optional[tuple[float, float]] = None
+        self._mode = "idle"
         self._last_t = self.get_clock().now()
 
         self._thr_pub = self.create_publisher(
@@ -157,7 +169,7 @@ class ControllerPidNode(Node):
         self.create_subscription(
             Float64MultiArray,
             str(self.get_parameter("reference_topic").value),
-            self._on_legacy_ref,
+            self._on_speed_ref,
             10,
         )
         period = 1.0 / max(1e-3, float(self.get_parameter("rate_hz").value))
@@ -200,9 +212,18 @@ class ControllerPidNode(Node):
             yaw=float(p("lim_yaw").value),
         )
 
+    def _load_speed_gains(self) -> SpeedGains:
+        return SpeedGains(
+            **{
+                name: float(self.get_parameter(name).value)
+                for name in SpeedGains.__dataclass_fields__
+            }
+        )
+
     def _reload(self) -> None:
         self._ctrl.gains = self._load_gains()
         self._ctrl.limits = self._load_limits()
+        self._ctrl.speed_gains = self._load_speed_gains()
         self._ctrl.hold_xy = bool(self.get_parameter("hold_xy").value)
         self._ctrl.learn_hydro = bool(self.get_parameter("learn_hydro").value)
         self._ctrl.max_xy_speed = float(self.get_parameter("max_xy_speed").value)
@@ -228,8 +249,6 @@ class ControllerPidNode(Node):
             r=float(msg.twist.twist.angular.z),
         )
         self._state = st
-        if self._xy_origin is None:
-            self._xy_origin = (st.x, st.y)
         if self._psi_hold is None:
             self._psi_hold = st.yaw
 
@@ -243,8 +262,7 @@ class ControllerPidNode(Node):
             self._ref.yaw = float(msg.data[3])
         elif self._psi_hold is not None:
             self._ref.yaw = float(self._psi_hold)
-        self._have_depth_ref = True
-        self._last_ref_t = self.get_clock().now()
+        self._depth_t = self.get_clock().now()
 
     def _on_pose_ref(self, msg: Float64MultiArray) -> None:
         if len(msg.data) < 6:
@@ -255,19 +273,27 @@ class ControllerPidNode(Node):
         self._ref.roll = float(msg.data[3])
         self._ref.pitch = float(msg.data[4])
         self._ref.yaw = float(msg.data[5])
-        self._have_pose_ref = True
-        self._have_depth_ref = True
-        self._last_ref_t = self.get_clock().now()
+        self._pose_t = self.get_clock().now()
+
+    def _on_speed_ref(self, msg: Float64MultiArray) -> None:
+        if len(msg.data) < 3:
+            self.get_logger().warn("Speed reference must be [u_d, v_d, psi_d].")
+            return
+        self._speed_ref = (float(msg.data[0]), float(msg.data[1]))
+        self._speed_psi = float(msg.data[2])
+        self._speed_t = self.get_clock().now()
 
     def _on_xy_enable(self, msg: Bool) -> None:
         self._xy_enable = bool(msg.data)
-        self._have_xy_enable_msg = True
+        self._xy_enable_t = self.get_clock().now()
 
-    def _on_legacy_ref(self, msg: Float64MultiArray) -> None:
-        # Only borrow yaw if depth_ref did not set attitude; ignore w_d (depth is on z).
-        if self._have_depth_ref or len(msg.data) < 6:
-            return
-        self._ref.yaw = float(msg.data[5])
+    def _fresh(self, t: Optional[Time], now: Time, timeout: float) -> bool:
+        return t is not None and (now - t).nanoseconds * 1e-9 <= timeout
+
+    def _set_mode(self, mode: str) -> None:
+        if mode != self._mode:
+            self.get_logger().info(f"XY mode: {self._mode} -> {mode}")
+            self._mode = mode
 
     def _publish_neutral(self) -> None:
         n = int(self.get_parameter("pwm_neutral").value)
@@ -279,13 +305,17 @@ class ControllerPidNode(Node):
         if self._state is None:
             return
         timeout = float(self.get_parameter("command_timeout_sec").value)
-        age = (self.get_clock().now() - self._last_ref_t).nanoseconds * 1e-9
-        if not self._have_depth_ref or age > timeout:
+        now = self.get_clock().now()
+        pose_ok = self._fresh(self._pose_t, now, timeout)
+        speed_ok = self._fresh(self._speed_t, now, timeout)
+        depth_ok = pose_ok or self._fresh(self._depth_t, now, timeout)
+        if not depth_ok:
+            self._set_mode("idle")
+            self._depth_only_xy = None
             self._publish_neutral()
             return
 
         self._reload()
-        now = self.get_clock().now()
         dt = (now - self._last_t).nanoseconds * 1e-9
         self._last_t = now
         if dt <= 0.0 or dt > 0.5:
@@ -299,18 +329,29 @@ class ControllerPidNode(Node):
             pitch=self._ref.pitch,
             yaw=self._ref.yaw,
         )
-        if not self._have_pose_ref and self._xy_origin is not None:
-            ref.x, ref.y = self._xy_origin
+        speed_ref: Optional[tuple[float, float]] = None
+        if pose_ok:
+            self._set_mode("pose")
+            self._depth_only_xy = None
+        elif speed_ok:
+            self._set_mode("speed")
+            self._depth_only_xy = None
+            speed_ref = self._speed_ref
+            ref.yaw = self._speed_psi
+        else:
+            self._set_mode("depth-only")
+            if self._depth_only_xy is None:
+                self._depth_only_xy = (self._state.x, self._state.y)
+            ref.x, ref.y = self._depth_only_xy
 
-        # XY arming:
-        #  - SK mission publishes /guidance/xy_enable → use that
-        #  - else legacy depth/pose tools: keep old hold_xy behaviour
-        if self._have_xy_enable_msg:
+        # XY arming: missions publish /guidance/xy_enable (depth gate); without it
+        # (depth control) fall back to hold_xy.
+        if self._fresh(self._xy_enable_t, now, timeout):
             xy_en = self._xy_enable
         else:
             xy_en = bool(self.get_parameter("hold_xy").value)
 
-        u = self._ctrl.step(self._state, ref, dt, xy_enable=xy_en)
+        u = self._ctrl.step(self._state, ref, dt, xy_enable=xy_en, speed_ref=speed_ref)
         axis = Float64MultiArray()
         axis.data = [float(v) for v in u]
         self._axis_pub.publish(axis)

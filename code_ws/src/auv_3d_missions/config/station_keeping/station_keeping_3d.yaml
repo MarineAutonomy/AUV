@@ -14,7 +14,6 @@ station_keeping_mission_3d:
     target_roll_deg: 0.0
     target_pitch_deg: 0.0
     target_yaw_deg: 0.0
-    hold_current_yaw: true
 
     # Arm XY only after depth is close; drop XY if depth is lost.
     depth_gate: 0.20

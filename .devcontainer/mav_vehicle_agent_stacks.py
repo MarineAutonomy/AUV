@@ -62,7 +62,30 @@ CONTROL_3D_KEYS = [
     "max_xy_speed",
     "heave_priority_depth",
     "hydro_max",
+    # Speed mode (LOS / ILOS), same keys as 2D
+    "kp_u",
+    "ki_u",
+    "kd_u",
+    "kp_v",
+    "ki_v",
+    "kd_v",
+    "max_surge_speed",
+    "max_sway_speed",
 ]
+
+_LOS_SCALARS = [
+    "u_cruise",
+    "u_min",
+    "u_max",
+    "lookahead",
+    "acceptance_radius",
+    "switch_alongtrack_margin",
+    "turn_slow_deg",
+    "turn_stop_deg",
+    "corner_slow_dist",
+]
+_ILOS_SCALARS = _LOS_SCALARS + ["ilos_ki", "ilos_int_limit"]
+_DEPTH_GATE_SCALARS = ["depth_gate", "depth_lost_gate"]
 
 MISSION_META: Dict[str, Dict[str, Any]] = {
     "2d_ilos": {
@@ -70,16 +93,7 @@ MISSION_META: Dict[str, Dict[str, Any]] = {
         "pkg": "auv_2d_missions",
         "exe": "point_tracking_mission_2d_ilos",
         "yaml": "code_ws/src/auv_2d_missions/config/point_tracking/point_tracking_ilos.yaml",
-        "scalars": [
-            "u_cruise",
-            "u_min",
-            "u_max",
-            "lookahead",
-            "ilos_ki",
-            "ilos_int_limit",
-            "acceptance_radius",
-            "switch_alongtrack_margin",
-        ],
+        "scalars": _ILOS_SCALARS,
         "waypoints": ["waypoints_x", "waypoints_y"],
         "dims": 2,
         "start": "waypoints",
@@ -89,17 +103,7 @@ MISSION_META: Dict[str, Dict[str, Any]] = {
         "pkg": "auv_2d_missions",
         "exe": "point_tracking_mission_2d_los",
         "yaml": "code_ws/src/auv_2d_missions/config/point_tracking/point_tracking_los.yaml",
-        "scalars": [
-            "u_cruise",
-            "u_min",
-            "u_max",
-            "lookahead",
-            "acceptance_radius",
-            "switch_alongtrack_margin",
-            "turn_slow_deg",
-            "turn_stop_deg",
-            "corner_slow_dist",
-        ],
+        "scalars": _LOS_SCALARS,
         "waypoints": ["waypoints_x", "waypoints_y"],
         "dims": 2,
         "start": "waypoints",
@@ -125,23 +129,7 @@ MISSION_META: Dict[str, Dict[str, Any]] = {
         "pkg": "auv_3d_missions",
         "exe": "point_tracking_mission_3d_ilos",
         "yaml": "code_ws/src/auv_3d_missions/config/point_tracking/point_tracking_ilos_3d.yaml",
-        "scalars": [
-            "u_cruise",
-            "u_min",
-            "u_max",
-            "lookahead_xy",
-            "lookahead_z",
-            "ilos_ki_xy",
-            "ilos_ki_z",
-            "ilos_int_limit_xy",
-            "ilos_int_limit_z",
-            "acceptance_radius",
-            "switch_alongtrack_margin",
-            "w_gain",
-            "w_max",
-            "depth_gate",
-            "depth_lost_gate",
-        ],
+        "scalars": _ILOS_SCALARS + _DEPTH_GATE_SCALARS,
         "waypoints": ["waypoints_x", "waypoints_y", "waypoints_z"],
         "dims": 3,
         "start": "waypoints",
@@ -151,19 +139,7 @@ MISSION_META: Dict[str, Dict[str, Any]] = {
         "pkg": "auv_3d_missions",
         "exe": "point_tracking_mission_3d_los",
         "yaml": "code_ws/src/auv_3d_missions/config/point_tracking/point_tracking_los_3d.yaml",
-        "scalars": [
-            "u_cruise",
-            "u_min",
-            "u_max",
-            "lookahead_xy",
-            "lookahead_z",
-            "acceptance_radius",
-            "switch_alongtrack_margin",
-            "w_gain",
-            "w_max",
-            "depth_gate",
-            "depth_lost_gate",
-        ],
+        "scalars": _LOS_SCALARS + _DEPTH_GATE_SCALARS,
         "waypoints": ["waypoints_x", "waypoints_y", "waypoints_z"],
         "dims": 3,
         "start": "waypoints",
@@ -217,12 +193,6 @@ MISSION_META: Dict[str, Dict[str, Any]] = {
             "cycles",
             "cycle_hold_s",
             "roll_hold_s",
-            "kp_xy",
-            "u_max",
-            "v_max",
-            "w_gain",
-            "w_max",
-            "pos_tolerance",
             "depth_gate",
             "depth_lost_gate",
         ],
@@ -1238,6 +1208,20 @@ def rosbag_delete(run_name: str) -> Dict[str, Any]:
     return {"code": 0, "stdout": f"deleted {rn}", "via": "vehicle-agent"}
 
 
+# Mission replay publishes the recorded odometry on a separate topic so it never
+# collides with the live /navigation/odometry (the GUI draws it as a second arrow).
+REPLAY_ODOM_TOPIC = "/replay/odometry"
+_REPLAY_PATTERN = "ros2 bag play .*replay/odometry"
+
+
+def _stop_replay() -> None:
+    subprocess.run(
+        ["bash", "-lc", f"pkill -INT -f {_REPLAY_PATTERN!r} >/dev/null 2>&1 || true"],
+        check=False,
+    )
+    stop_pattern(_REPLAY_PATTERN)
+
+
 def rosbag_play(run_name: str) -> Dict[str, Any]:
     global _bag_active_run
     rn = _safe_run_name(run_name)
@@ -1246,22 +1230,19 @@ def rosbag_play(run_name: str) -> Dict[str, Any]:
     bag_path = os.path.join(_rosbags_dir(), rn)
     if not os.path.isdir(bag_path):
         raise FileNotFoundError(f"missing {rn}")
-    subprocess.run(
-        ["bash", "-lc", 'pkill -INT -f "ros2 bag play" >/dev/null 2>&1 || true'],
-        check=False,
+    _stop_replay()
+    # Only odometry, remapped; no --clock so live nodes keep wall time.
+    start_detached(
+        f"ros2 bag play {bag_path!r} --topics /navigation/odometry "
+        f"--remap /navigation/odometry:={REPLAY_ODOM_TOPIC}"
     )
-    start_detached(f"ros2 bag play {bag_path!r} --clock")
     _bag_active_run = rn
-    return {"code": 0, "run": rn, "via": "vehicle-agent"}
+    return {"code": 0, "run": rn, "topic": REPLAY_ODOM_TOPIC, "via": "vehicle-agent"}
 
 
 def rosbag_playback_stop() -> Dict[str, Any]:
     global _bag_active_run
-    subprocess.run(
-        ["bash", "-lc", 'pkill -INT -f "ros2 bag play" >/dev/null 2>&1 || true'],
-        check=False,
-    )
-    stop_pattern("ros2 bag play")
+    _stop_replay()
     stopped = _bag_active_run
     _bag_active_run = None
     return {"code": 0, "stopped": True, "run": stopped, "via": "vehicle-agent"}
