@@ -11,12 +11,12 @@ point_tracking_mission_3d_ilos:
     waypoints_y: [0.0, 0.0, 1.0, 1.0]
     waypoints_z: [0.0, 0.2, 0.2, 0.0]
 
-    # Horizontal guidance: same parameters and values as 2D ILOS.
+    # Mission operating speeds (controller owns the hard max_surge_speed cap).
     acceptance_radius: 0.60
     switch_alongtrack_margin: 0.40
     u_cruise: 0.18
     u_min: 0.04
-    u_max: 0.28
+    glide_heave_speed: 0.12
     lookahead: 1.40
     turn_slow_deg: 25.0
     turn_stop_deg: 55.0

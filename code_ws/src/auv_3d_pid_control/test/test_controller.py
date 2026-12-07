@@ -176,3 +176,34 @@ def test_speed_to_pose_switch_restarts_slide_from_vehicle():
     # First pose step after speed mode: slide starts at the vehicle, not at a stale point.
     u = ctrl.step(st, PoseRef(x=3.0, y=0.0), dt=0.05, xy_enable=True)
     assert abs(u[0]) < 1e-6 and abs(u[1]) < 1e-6
+
+
+def test_speed_mode_no_derivative_kick_on_setpoint_step():
+    ctrl = _speed_ctrl(kp_u=1.0, ki_u=0.0, kd_u=0.20, max_surge_speed=1.0, speed_cmd_to_force=1.0)
+    st = _level_state(0.0)
+    st.u = 0.05
+    ctrl.step(st, PoseRef(), dt=0.05, xy_enable=True, speed_ref=(0.05, 0.0))
+    # Setpoint jumps 0.05 -> 0.20 while measured u is unchanged: kd_u must not spike.
+    u = ctrl.step(st, PoseRef(), dt=0.05, xy_enable=True, speed_ref=(0.20, 0.0))
+    expected = 0.20 + 1.0 * (0.20 - 0.05)
+    assert abs(u[0] - expected) < 1e-9
+    # When measured u rises toward u_d, -kd_u * du/dt damps the approach.
+    st.u = 0.10
+    u_damped = ctrl.step(st, PoseRef(), dt=0.05, xy_enable=True, speed_ref=(0.20, 0.0))
+    expected_damped = 0.20 + 1.0 * (0.20 - 0.10) - 0.20 * ((0.10 - 0.05) / 0.05)
+    assert abs(u_damped[0] - expected_damped) < 1e-9
+
+
+def test_depth_integral_does_not_wind_up_while_heave_saturated():
+    ctrl = DepthPidController(
+        gains=PidGains(kp_z=8.0, kd_z=3.0, ki_z=0.05, heave_bias=0.82, kp_xy=0.0, kp_roll=0.0, kp_yaw=0.0),
+        limits=AxisLimits(heave=1.70),
+    )
+    # Large depth error (1.5 m): Fz_pd = 12.82 >> lim_heave (1.70), so z_integral must not wind up.
+    for _ in range(100):
+        ctrl.step(_level_state(0.0), PoseRef(z=1.5), dt=0.05)
+    assert abs(ctrl.z_integral) < 1e-9
+
+    # Small unsaturated steady-state error (0.05 m): Fz_pd = 1.22 < 1.70, so z_integral still closes offset.
+    ctrl.step(_level_state(1.45), PoseRef(z=1.5), dt=0.05)
+    assert ctrl.z_integral > 0.0

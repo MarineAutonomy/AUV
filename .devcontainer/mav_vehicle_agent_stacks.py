@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -35,6 +36,8 @@ CONTROL_2D_KEYS = [
     "kp_xy",
     "kd_xy",
     "max_xy_speed",
+    "max_surge_speed",
+    "max_sway_speed",
 ]
 # auv_3d_pid_control (wet 3D path).
 CONTROL_3D_KEYS = [
@@ -74,9 +77,6 @@ CONTROL_3D_KEYS = [
 ]
 
 _LOS_SCALARS = [
-    "u_cruise",
-    "u_min",
-    "u_max",
     "lookahead",
     "acceptance_radius",
     "switch_alongtrack_margin",
@@ -86,6 +86,8 @@ _LOS_SCALARS = [
 ]
 _ILOS_SCALARS = _LOS_SCALARS + ["ilos_ki", "ilos_int_limit"]
 _DEPTH_GATE_SCALARS = ["depth_gate", "depth_lost_gate"]
+_PT_SPEED_SCALARS_2D = ["u_cruise", "u_min"]
+_PT_SPEED_SCALARS_3D = ["u_cruise", "u_min", "glide_heave_speed"]
 
 MISSION_META: Dict[str, Dict[str, Any]] = {
     "2d_ilos": {
@@ -93,7 +95,7 @@ MISSION_META: Dict[str, Dict[str, Any]] = {
         "pkg": "auv_2d_missions",
         "exe": "point_tracking_mission_2d_ilos",
         "yaml": "code_ws/src/auv_2d_missions/config/point_tracking/point_tracking_ilos.yaml",
-        "scalars": _ILOS_SCALARS,
+        "scalars": _PT_SPEED_SCALARS_2D + _ILOS_SCALARS,
         "waypoints": ["waypoints_x", "waypoints_y"],
         "dims": 2,
         "start": "waypoints",
@@ -103,7 +105,7 @@ MISSION_META: Dict[str, Dict[str, Any]] = {
         "pkg": "auv_2d_missions",
         "exe": "point_tracking_mission_2d_los",
         "yaml": "code_ws/src/auv_2d_missions/config/point_tracking/point_tracking_los.yaml",
-        "scalars": _LOS_SCALARS,
+        "scalars": _PT_SPEED_SCALARS_2D + _LOS_SCALARS,
         "waypoints": ["waypoints_x", "waypoints_y"],
         "dims": 2,
         "start": "waypoints",
@@ -117,6 +119,7 @@ MISSION_META: Dict[str, Dict[str, Any]] = {
             "target_x",
             "target_y",
             "target_yaw_deg",
+            "approach_speed",
             "pos_tolerance",
             "yaw_tolerance_deg",
         ],
@@ -129,7 +132,7 @@ MISSION_META: Dict[str, Dict[str, Any]] = {
         "pkg": "auv_3d_missions",
         "exe": "point_tracking_mission_3d_ilos",
         "yaml": "code_ws/src/auv_3d_missions/config/point_tracking/point_tracking_ilos_3d.yaml",
-        "scalars": _ILOS_SCALARS + _DEPTH_GATE_SCALARS,
+        "scalars": _PT_SPEED_SCALARS_3D + _ILOS_SCALARS + _DEPTH_GATE_SCALARS,
         "waypoints": ["waypoints_x", "waypoints_y", "waypoints_z"],
         "dims": 3,
         "start": "waypoints",
@@ -139,7 +142,7 @@ MISSION_META: Dict[str, Dict[str, Any]] = {
         "pkg": "auv_3d_missions",
         "exe": "point_tracking_mission_3d_los",
         "yaml": "code_ws/src/auv_3d_missions/config/point_tracking/point_tracking_los_3d.yaml",
-        "scalars": _LOS_SCALARS + _DEPTH_GATE_SCALARS,
+        "scalars": _PT_SPEED_SCALARS_3D + _LOS_SCALARS + _DEPTH_GATE_SCALARS,
         "waypoints": ["waypoints_x", "waypoints_y", "waypoints_z"],
         "dims": 3,
         "start": "waypoints",
@@ -151,6 +154,7 @@ MISSION_META: Dict[str, Dict[str, Any]] = {
         "yaml": "code_ws/src/auv_3d_missions/config/depth_control/depth_control_3d.yaml",
         "scalars": [
             "target_depth",
+            "dive_speed",
             "depth_tolerance",
         ],
         "waypoints": [],
@@ -169,6 +173,7 @@ MISSION_META: Dict[str, Dict[str, Any]] = {
             "target_roll_deg",
             "target_pitch_deg",
             "target_yaw_deg",
+            "approach_speed",
             "depth_gate",
             "depth_lost_gate",
             "pos_tolerance",
@@ -189,6 +194,7 @@ MISSION_META: Dict[str, Dict[str, Any]] = {
             "target_z",
             "target_pitch_deg",
             "target_yaw_deg",
+            "approach_speed",
             "initial_hold_s",
             "cycles",
             "cycle_hold_s",
@@ -200,6 +206,40 @@ MISSION_META: Dict[str, Dict[str, Any]] = {
         "dims": 3,
         "start": "dwell",
     },
+}
+
+MISSION_META["3d_circle"] = {
+    "pattern": "auv_3d_missions.circle.circle",
+    "pkg": "auv_3d_missions",
+    "exe": "circle_mission_3d",
+    # Launched from the source tree (`python3 -m`) so a git pull is enough: no colcon build
+    # is needed to get the new `ros2 run` entry point.
+    "module": "auv_3d_missions.circle.circle",
+    "src": "code_ws/src/auv_3d_missions",
+    "yaml": "code_ws/src/auv_3d_missions/config/circle/circle_3d.yaml",
+    "scalars": [
+        "center_x",
+        "center_y",
+        "radius",
+        "depth",
+        "direction",
+        "laps",
+        "u_cruise",
+        "u_min",
+        "max_yaw_rate_dps",
+        "lookahead",
+        "ilos_ki",
+        "ilos_int_limit",
+        "turn_slow_deg",
+        "turn_stop_deg",
+        "capture_tolerance",
+        "acceptance_radius",
+        "depth_gate",
+        "depth_lost_gate",
+    ],
+    "waypoints": [],
+    "dims": 3,
+    "start": "circle",
 }
 
 _bag_active_run: Optional[str] = None
@@ -368,7 +408,9 @@ def control_pid_get(is3d: bool) -> Dict[str, Any]:
 
 def control_pid_set(is3d: bool, body: Dict[str, Any]) -> Dict[str, Any]:
     keys = CONTROL_3D_KEYS if is3d else CONTROL_2D_KEYS
-    updates = {k: float(body[k]) for k in keys}
+    updates = {k: float(body[k]) for k in keys if k in body and body[k] is not None}
+    if not updates:
+        raise ValueError("no valid control PID keys provided")
     write_scalar_yaml(control_yaml(is3d), updates)
     return {"code": 0, "saved": True, "via": "vehicle-agent"}
 
@@ -385,9 +427,21 @@ def mission_params_get(kind: str) -> Dict[str, Any]:
 
 def mission_params_set(kind: str, body: Dict[str, Any]) -> Dict[str, Any]:
     meta = MISSION_META[kind]
-    updates = {k: float(body[k]) for k in meta["scalars"]}
+    updates = {k: float(body[k]) for k in meta["scalars"] if k in body and body[k] is not None}
+    if not updates:
+        raise ValueError(f"no valid {kind} parameter keys provided")
     write_scalar_yaml(_path(meta["yaml"]), updates)
     return {"code": 0, "saved": True, "via": "vehicle-agent"}
+
+
+def _opt_speed(body: Dict[str, Any], key: str, label: str) -> Optional[float]:
+    raw = body.get(key)
+    if raw is None:
+        return None
+    val = float(raw)
+    if not math.isfinite(val) or not (0.02 <= val <= 0.60):
+        raise ValueError(f"{label} {key} must be between 0.02 and 0.60 m/s")
+    return val
 
 
 def mission_start(kind: str, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -405,11 +459,14 @@ def mission_start(kind: str, body: Dict[str, Any]) -> Dict[str, Any]:
         if depth is None:
             raise ValueError("depth (target depth in meters) required")
         d = float(depth)
+        dive_v = _opt_speed(body, "dive_speed", "depth control")
         cmd = (
             f"ros2 run {meta['pkg']} {meta['exe']} --ros-args "
             f"--params-file {params!r} "
             f"-p target_depth:={d:.6f}"
         )
+        if dive_v is not None:
+            cmd += f" -p dive_speed:={dive_v:.6f}"
         start_detached(cmd)
         return {"code": 0, "via": "vehicle-agent"}
 
@@ -420,6 +477,7 @@ def mission_start(kind: str, body: Dict[str, Any]) -> Dict[str, Any]:
             yaw = float(body.get("yaw", body.get("target_yaw_deg", 0.0)))
         except (TypeError, ValueError) as e:
             raise ValueError("station keeping requires numeric x, y, yaw") from e
+        app_v = _opt_speed(body, "approach_speed", "station keeping")
         if int(meta.get("dims", 3)) == 2:
             cmd = (
                 f"ros2 run {meta['pkg']} {meta['exe']} --ros-args "
@@ -441,6 +499,8 @@ def mission_start(kind: str, body: Dict[str, Any]) -> Dict[str, Any]:
                 f"-p target_roll_deg:={roll:.6f} -p target_pitch_deg:={pitch:.6f} "
                 f"-p target_yaw_deg:={yaw:.6f}"
             )
+        if app_v is not None:
+            cmd += f" -p approach_speed:={app_v:.6f}"
         start_detached(cmd)
         return {"code": 0, "via": "vehicle-agent"}
 
@@ -461,6 +521,7 @@ def mission_start(kind: str, body: Dict[str, Any]) -> Dict[str, Any]:
             ) from e
         if cycles < 1:
             raise ValueError("dwell cycles must be >= 1")
+        app_v = _opt_speed(body, "approach_speed", "dwell")
         cmd = (
             f"ros2 run {meta['pkg']} {meta['exe']} --ros-args "
             f"--params-file {params!r} "
@@ -469,6 +530,57 @@ def mission_start(kind: str, body: Dict[str, Any]) -> Dict[str, Any]:
             f"-p initial_hold_s:={initial_hold_s:.6f} -p cycles:={cycles} "
             f"-p cycle_hold_s:={cycle_hold_s:.6f} -p roll_hold_s:={roll_hold_s:.6f}"
         )
+        if app_v is not None:
+            cmd += f" -p approach_speed:={app_v:.6f}"
+        start_detached(cmd)
+        return {"code": 0, "via": "vehicle-agent"}
+
+    if meta.get("start") == "circle":
+        def _num(*keys: str, default: Optional[float] = None) -> float:
+            for k in keys:
+                if body.get(k) is not None:
+                    return float(body[k])
+            if default is None:
+                raise ValueError(f"circle requires numeric {keys[0]}")
+            return default
+
+        try:
+            cx = _num("center_x", "x", default=0.0)
+            cy = _num("center_y", "y", default=0.0)
+            radius = _num("radius")
+            depth = _num("depth", "z", "target_depth")
+            laps = _num("laps", default=1.0)
+            raw_dir = body.get("direction", "cw")
+            if isinstance(raw_dir, str) and not raw_dir.strip().lstrip("+-").replace(".", "", 1).isdigit():
+                dname = raw_dir.strip().lower()
+                if dname in ("cw", "clockwise"):
+                    direction = 1.0
+                elif dname in ("ccw", "counterclockwise", "counter-clockwise", "anticlockwise"):
+                    direction = -1.0
+                else:
+                    raise ValueError("circle direction must be cw or ccw")
+            else:
+                direction = 1.0 if float(raw_dir) >= 0.0 else -1.0
+            cruise_v = _opt_speed(body, "u_cruise", "circle")
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"circle: {e}") from e
+        if not all(map(math.isfinite, (cx, cy, radius, depth, laps))):
+            raise ValueError("circle values must be finite numbers")
+        if radius < 0.3:
+            raise ValueError("circle radius must be >= 0.3 m")
+        if depth < 0.0:
+            raise ValueError("circle depth must be >= 0 (m, positive down)")
+        if laps < 0.0:
+            raise ValueError("circle laps must be >= 0 (0 = until stopped)")
+        src = _path(meta["src"])
+        cmd = (
+            f"PYTHONPATH={src!r}:$PYTHONPATH python3 -m {meta['module']} --ros-args "
+            f"--params-file {params!r} "
+            f"-p center_x:={cx:.6f} -p center_y:={cy:.6f} -p radius:={radius:.6f} "
+            f"-p depth:={depth:.6f} -p direction:={direction:.1f} -p laps:={laps:.6f}"
+        )
+        if cruise_v is not None:
+            cmd += f" -p u_cruise:={cruise_v:.6f}"
         start_detached(cmd)
         return {"code": 0, "via": "vehicle-agent"}
 
@@ -477,6 +589,12 @@ def mission_start(kind: str, body: Dict[str, Any]) -> Dict[str, Any]:
         points = []
     if len(points) < 2:
         raise ValueError("need at least 2 points")
+    cruise_v = _opt_speed(body, "u_cruise", "point tracking") if isinstance(body, dict) else None
+    glide_v = (
+        _opt_speed(body, "glide_heave_speed", "point tracking")
+        if isinstance(body, dict) and meta["dims"] == 3
+        else None
+    )
     xs = ", ".join(f"{float(p['x']):.3f}" for p in points)
     ys = ", ".join(f"{float(p['y']):.3f}" for p in points)
     cmd = (
@@ -487,6 +605,23 @@ def mission_start(kind: str, body: Dict[str, Any]) -> Dict[str, Any]:
     if meta["dims"] == 3:
         zs = ", ".join(f"{float(p['z']):.3f}" for p in points)
         cmd += f' -p waypoints_z:="[{zs}]"'
+        # Optional per-waypoint attitude (deg): roll/pitch held on the leg toward each waypoint,
+        # last waypoint's yaw held at the end. Sent only when every point provides the value.
+        for key, param in (
+            ("roll", "waypoints_roll"),
+            ("pitch", "waypoints_pitch"),
+            ("yaw", "waypoints_yaw"),
+        ):
+            if all(isinstance(p, dict) and p.get(key) is not None for p in points):
+                vals = [float(p[key]) for p in points]
+                if not all(map(math.isfinite, vals)):
+                    raise ValueError(f"waypoint {key} values must be finite numbers")
+                joined = ", ".join(f"{v:.3f}" for v in vals)
+                cmd += f' -p {param}:="[{joined}]"'
+    if cruise_v is not None:
+        cmd += f" -p u_cruise:={cruise_v:.6f}"
+    if glide_v is not None:
+        cmd += f" -p glide_heave_speed:={glide_v:.6f}"
     start_detached(cmd)
     return {"code": 0, "via": "vehicle-agent"}
 
@@ -1078,6 +1213,15 @@ def rosbag_status() -> Dict[str, Any]:
     }
 
 
+def _wait_for_dir(path: str, timeout: float) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if os.path.isdir(path):
+            return True
+        time.sleep(0.1)
+    return os.path.isdir(path)
+
+
 def rosbag_start(topics: List[str]) -> Dict[str, Any]:
     global _rosbag_active_name, _rosbag_active_pids
     if not topics:
@@ -1101,6 +1245,10 @@ def rosbag_start(topics: List[str]) -> Dict[str, Any]:
         pids = _find_record_pids(bag_name)
         if pids:
             break
+
+    # `ros2 bag record` refuses an existing output folder, so wait until it has created its own
+    # (a label written first would make it abort and leave a bag with no data).
+    _wait_for_dir(out, 6.0)
 
     _rosbag_active_name = bag_name
     _rosbag_active_pids = pids
@@ -1165,6 +1313,7 @@ def rosbag_runs() -> Dict[str, Any]:
         pass
     runs.sort(key=lambda n: int(n.replace("run", "")), reverse=True)
     notes: Dict[str, str] = {}
+    mission_runs: List[str] = []
     for run_name in runs:
         note_path = os.path.join(root, run_name, "mav_gui_note.txt")
         try:
@@ -1174,17 +1323,31 @@ def rosbag_runs() -> Dict[str, Any]:
             notes[run_name] = ""
         except Exception:
             notes[run_name] = ""
-    return {"runs": runs, "notes": notes, "via": "vehicle-agent"}
+        # Recorded by a mission (marker written with the label). Kept on the vehicle so
+        # every GUI system sees it; a renamed note no longer matches and drops out.
+        try:
+            with open(os.path.join(root, run_name, "mav_gui_mission.txt"), "r", encoding="utf-8", errors="replace") as f:
+                if f.read().strip() == notes[run_name].strip():
+                    mission_runs.append(run_name)
+        except Exception:
+            pass
+    return {"runs": runs, "notes": notes, "missionRuns": mission_runs, "via": "vehicle-agent"}
 
 
-def rosbag_label(run_name: str, note: str) -> Dict[str, Any]:
+def rosbag_label(run_name: str, note: str, mission: bool = False) -> Dict[str, Any]:
     rn = _safe_run_name(run_name)
     if not rn:
         raise ValueError("invalid run name")
     out_path = os.path.join(_rosbags_dir(), rn, "mav_gui_note.txt")
+    if rn == _rosbag_active_name:
+        # Never create the folder of a bag that is still starting: ros2 bag would abort.
+        _wait_for_dir(os.path.dirname(out_path), 6.0)
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(note)
+    if mission:
+        with open(os.path.join(os.path.dirname(out_path), "mav_gui_mission.txt"), "w", encoding="utf-8") as f:
+            f.write(note.strip())
     return {"code": 0, "note": note, "via": "vehicle-agent"}
 
 
@@ -1283,7 +1446,7 @@ def handle_get(path: str) -> Optional[Tuple[int, Dict[str, Any]]]:
             return 400, {"code": 1, "stderr": str(e), "via": "vehicle-agent"}
 
     m = re.match(
-        r"^/(missions|missions3d)/(point-tracking|point-tracking-los|depth-control|station-keeping|dwell)/(params|status)$",
+        r"^/(missions|missions3d)/(point-tracking|point-tracking-los|depth-control|station-keeping|dwell|circle)/(params|status)$",
         path,
     )
     if m:
@@ -1333,7 +1496,7 @@ def handle_post(path: str, body: Dict[str, Any]) -> Optional[Tuple[int, Dict[str
             return 200, rosbag_play(m_play.group(1))
 
         m = re.match(
-            r"^/(missions|missions3d)/(point-tracking|point-tracking-los|depth-control|station-keeping|dwell)/(params|start|stop)$",
+            r"^/(missions|missions3d)/(point-tracking|point-tracking-los|depth-control|station-keeping|dwell|circle)/(params|start|stop)$",
             path,
         )
         if m:
@@ -1360,7 +1523,7 @@ def handle_put(path: str, body: Dict[str, Any]) -> Optional[Tuple[int, Dict[str,
             note = str(body.get("note") or "")
             if len(note) > 4000:
                 return 400, {"code": 1, "stderr": "note too long", "via": "vehicle-agent"}
-            return 200, rosbag_label(m.group(1), note)
+            return 200, rosbag_label(m.group(1), note, bool(body.get("mission")))
     except ValueError as e:
         return 400, {"code": 1, "stderr": str(e), "via": "vehicle-agent"}
     except Exception as e:
@@ -1397,6 +1560,10 @@ def _mission_kind(prefix: str, mode: str) -> str:
         if prefix != "missions3d":
             raise ValueError("dwell is 3D only")
         return "3d_dwell"
+    if mode == "circle":
+        if prefix != "missions3d":
+            raise ValueError("circle is 3D only")
+        return "3d_circle"
     dim = "3d" if prefix == "missions3d" else "2d"
     guidance = "los" if mode.endswith("-los") else "ilos"
     return f"{dim}_{guidance}"

@@ -10,9 +10,9 @@ point_tracking_mission_2d_los:
 
     acceptance_radius: 0.60
     switch_alongtrack_margin: 0.40
+    # Mission operating speeds (controller owns the hard max_surge_speed cap).
     u_cruise: 0.18
     u_min: 0.04
-    u_max: 0.28
     lookahead: 1.40
     turn_slow_deg: 25.0
     turn_stop_deg: 55.0

@@ -10,9 +10,14 @@ from __future__ import annotations
 import math
 from typing import List, Optional, Tuple
 
-from nav_msgs.msg import Odometry
-from rclpy.node import Node
-from std_msgs.msg import Float64MultiArray, String
+try:
+    from nav_msgs.msg import Odometry
+    from rclpy.node import Node
+    from std_msgs.msg import Float64MultiArray, String
+except ImportError:  # unit tests without a sourced ROS workspace
+    Odometry = None  # type: ignore[assignment,misc]
+    Node = object  # type: ignore[assignment,misc]
+    Float64MultiArray = String = None  # type: ignore[assignment,misc]
 
 
 def normalize_waypoints(xs: List[float], ys: List[float]) -> List[Tuple[float, float]]:
@@ -33,14 +38,16 @@ def yaw_from_quat(x: float, y: float, z: float, w: float) -> float:
 def surge_for_turn(
     u_cruise: float,
     u_min: float,
-    u_max: float,
     yaw_err: Optional[float],
     remain: float,
     turn_slow: float,
     turn_stop: float,
     corner_dist: float,
 ) -> float:
-    """Scale surge down for large heading error (rad) and near-corner approach."""
+    """Scale surge down for large heading error (rad) and near-corner approach.
+
+    Mission owns desired cruise/turn speeds; controller owns the hard max_surge_speed cap.
+    """
     corner_dist = max(0.1, corner_dist)
     scale = 1.0
     if yaw_err is not None:
@@ -53,11 +60,11 @@ def surge_for_turn(
     if remain < corner_dist:
         scale *= max(0.0, remain / corner_dist)
 
-    u = u_cruise * scale
+    u = max(0.0, u_cruise) * scale
     # Keep u_min only when mostly aligned; allow 0 while turning hard.
     if scale >= 0.5:
-        u = max(u_min, u)
-    return float(max(0.0, min(u_max, u)))
+        u = max(min(u_min, u_cruise), u)
+    return float(max(0.0, u))
 
 
 class PointTracking2d(Node):
@@ -78,7 +85,6 @@ class PointTracking2d(Node):
         self.declare_parameter("switch_alongtrack_margin", 0.40)
         self.declare_parameter("u_cruise", 0.18)
         self.declare_parameter("u_min", 0.04)
-        self.declare_parameter("u_max", 0.28)
         self.declare_parameter("lookahead", 1.40)
         # Corner softener: cut surge while |heading error| is large / near WP.
         self.declare_parameter("turn_slow_deg", 25.0)
@@ -153,7 +159,6 @@ class PointTracking2d(Node):
         p = self.get_parameter
         u_cruise = float(p("u_cruise").value)
         u_min = float(p("u_min").value)
-        u_max = float(p("u_max").value)
         lookahead = float(p("lookahead").value)
         switch_margin = float(p("switch_alongtrack_margin").value)
 
@@ -198,7 +203,6 @@ class PointTracking2d(Node):
         u_d = surge_for_turn(
             u_cruise,
             u_min,
-            u_max,
             yaw_err,
             remain,
             math.radians(float(p("turn_slow_deg").value)),

@@ -81,13 +81,16 @@ def _clamp_float(v: object, default: float, lo: float, hi: float) -> float:
 def ping360_start_cmd(params: Optional[dict] = None) -> str:
     p = params or {}
     sector = _clamp_int(p.get("angle_sector"), 360, 60, 360)
+    # Partial sectors are centred on this head angle (deg). Our Ping360 cable (head angle 0) points
+    # aft, so 180 centres the sweep on the vehicle's front. Matches auv_perception yaw_deg=180.
+    center = _clamp_int(p.get("angle_center"), 180, 0, 359)
     step = _clamp_int(p.get("angle_step"), 1, 1, 20)
     range_max = _clamp_int(p.get("range_max"), 2, 1, 50)
     # Driver: gain 0=low, 1=medium, 2=high
-    gain = _clamp_int(p.get("gain"), 0, 0, 2)
+    gain = _clamp_int(p.get("gain"), 1, 0, 2)
     return (
         "ros2 run ping360_sonar ping360.py --ros-args "
-        f"-p device:=/dev/ping360 -p angle_sector:={sector} "
+        f"-p device:=/dev/ping360 -p angle_sector:={sector} -p angle_center:={center} "
         f"-p angle_step:={step} -p range_max:={range_max} -p gain:={gain}"
     )
 

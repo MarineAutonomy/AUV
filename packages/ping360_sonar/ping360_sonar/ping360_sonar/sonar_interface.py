@@ -16,6 +16,10 @@ class SonarInterface:
     def __init__(self, port, baudrate, fallback_emulated, connection_type, udp_address, udp_port):
                 
         self.angle = 0
+        # Head angle (gradians, 0 = cable/penetrator side) that a sector scan is centred on.
+        # self.angle / angle_min / angle_max stay in the sector frame (centred on 0); the centre is
+        # added only where the angle reaches the hardware or a published message (see headAngle()).
+        self.angle_center = 0
         self.sonar = Ping360()
         self.max_range = 0.
         try:
@@ -34,7 +38,10 @@ class SonarInterface:
         print('Using emulated sonar')
         self.sonar = None
         
-    def configureAngles(self, aperture_deg, step_deg, ensure_divisor):
+    def configureAngles(self, aperture_deg, step_deg, ensure_divisor, center_deg=0):
+        # centre of a sector scan as a head angle in degrees (0 = cable side, clockwise positive),
+        # e.g. 180 faces the side opposite the cable. Irrelevant for a full 360 scan.
+        self.angle_center = int(round(center_deg*400/360)) % 400
         # to gradians
         target_half_aperture = int(aperture_deg*200/360+0.5)
         best_half_aperture = target_half_aperture
@@ -69,16 +76,24 @@ class SonarInterface:
     def grad2rad(grad):
         return grad*pi/200
     
+    def headAngle(self, angle=None):
+        """Sector-frame angle -> true head angle in gradians (0 = cable side), not wrapped."""
+        return (self.angle if angle is None else angle) + self.angle_center
+    # angleMin/angleMax/currentAngle are true head angles (same frame as the transmitted angle)
     def angleMin(self):
-        return self.grad2rad(self.angle_min)
+        return self.grad2rad(self.headAngle(self.angle_min))
     def angleMax(self):
-        return self.grad2rad(self.angle_max)
+        return self.grad2rad(self.headAngle(self.angle_max))
     def angleStep(self):
         return self.grad2rad(self.angle_step)
     def currentAngle(self):
-        return self.grad2rad(self.angle)
+        return self.grad2rad(self.headAngle())
     def angleCount(self):
-        return (self.angle_max-self.angle_min)//self.angle_step
+        # abs(): angle_step goes negative on the way back of a sector scan (the C++ node already does this)
+        count = (self.angle_max-self.angle_min)//abs(self.angle_step)
+        # A full rotation visits both ends (-200 .. 200-step), i.e. one more angle than the span/step,
+        # otherwise the last angle indexes one past the end of the scan arrays.
+        return count + 1 if self.fullScan() else count
     def angleIndex(self):
         if self.angle_step > 0:
             return (self.angle-self.angle_min)//self.angle_step
@@ -151,7 +166,7 @@ class SonarInterface:
             self.sonar.control_transducer(
                     0,  # reserved
                     self.gain,
-                    self.angle if self.angle >= 0 else self.angle + 400,
+                    self.headAngle() % 400,
                     self.transmit_duration,
                     self.sample_period,
                     self.frequency,
@@ -166,7 +181,7 @@ class SonarInterface:
         from random import randint
         from time import sleep    
         self.data = [0 for _ in range(self.samples)]
-        scale = 5*abs((self.angle+400) % 400 - 200)
+        scale = 5*abs((self.headAngle()+400) % 400 - 200)
         for i in range(self.samples):
             if randint(self.samples,2*self.samples) < 1.1*i + scale:
                 self.data[i] = randint(220, 255)

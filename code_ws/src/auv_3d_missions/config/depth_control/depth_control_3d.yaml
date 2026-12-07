@@ -5,6 +5,7 @@ depth_control_mission_3d:
     status_topic: "/mission/status"
 
     # NED z (m), positive down — depth below surface / float origin
-    # Depth loop lives in auv_3d_pid_control via /guidance/depth_reference.
+    # Mission ramps z_d at dive_speed (m/s); depth loop & lim_heave cap live in auv_3d_pid_control.
     target_depth: 1.0
+    dive_speed: 0.15
     depth_tolerance: 0.08

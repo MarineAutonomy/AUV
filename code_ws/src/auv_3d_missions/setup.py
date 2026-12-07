@@ -31,6 +31,9 @@ setup(
             "depth_control_mission_3d = auv_3d_missions.depth_control.hover:main",
             "station_keeping_mission_3d = auv_3d_missions.station_keeping.hold:main",
             "dwell_mission_3d = auv_3d_missions.dwell.roll_dwell:main",
+            "circle_mission_3d = auv_3d_missions.circle.circle:main",
+            "gate_mission_3d = auv_3d_missions.gate.node:main",
+            "object_track_mission_3d = auv_3d_missions.object_tracking.node:main",
         ],
     },
 )

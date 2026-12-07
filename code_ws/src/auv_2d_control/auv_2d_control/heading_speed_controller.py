@@ -69,7 +69,7 @@ class HeadingSpeedController(Node):
         # Pose-mode gains (station keeping) — same idea as 3D kp_z / kp_xy
         self.declare_parameter("kp_xy", 0.45)
         self.declare_parameter("kd_xy", 0.55)
-        self.declare_parameter("max_xy_speed", 0.20)
+        self.declare_parameter("max_xy_speed", 0.25)
 
         self._x: Optional[float] = None
         self._y: Optional[float] = None

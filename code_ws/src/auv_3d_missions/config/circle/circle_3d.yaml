@@ -1,0 +1,36 @@
+circle_mission_3d:
+  ros__parameters:
+    odom_topic: "navigation/odometry"
+    reference_topic: "/guidance/reference"
+    pose_reference_topic: "/guidance/pose_reference"
+    depth_reference_topic: "/guidance/depth_reference"
+    xy_enable_topic: "/guidance/xy_enable"
+    status_topic: "/mission/status"
+
+    # Circle (NED, metres): centre x (north), y (east); depth positive down.
+    center_x: 0.0
+    center_y: 0.0
+    radius: 2.0
+    depth: 1.0
+    # +1 clockwise seen from above (yaw increases), -1 counter-clockwise.
+    direction: 1.0
+    # Laps to drive, then hold the point where the circle was joined. 0 = until stopped.
+    laps: 1.0
+
+    # Mission speed along the circle; never faster than radius * max_yaw_rate_dps
+    # (hard vehicle speed cap lives in the controller's max_surge_speed).
+    u_cruise: 0.15
+    u_min: 0.04
+    max_yaw_rate_dps: 12.0
+    lookahead: 1.40
+    ilos_ki: 0.10
+    ilos_int_limit: 2.0
+    turn_slow_deg: 25.0
+    turn_stop_deg: 55.0
+    # Lap counting starts once the vehicle is within this of the circle (at depth).
+    capture_tolerance: 0.40
+    acceptance_radius: 0.40
+
+    # Arm XY only after depth is close; drop XY if depth is lost (same as point tracking).
+    depth_gate: 0.20
+    depth_lost_gate: 0.45

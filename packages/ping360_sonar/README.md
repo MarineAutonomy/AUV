@@ -92,6 +92,10 @@ The list below corresponds to the output of `ros2 param describe` for all `ping3
     - Type: integer
     - Description: Scanned angular sector around sonar heading [degrees]. Will oscillate if not 360
     - Default value: 360 [60..360]
+- `angle_center` (Python node `ping360.py` only; the C++ node always centres on 0)
+    - Type: integer
+    - Description: Head angle [degrees] that a partial `angle_sector` is centred on. 0 is the cable/penetrator side of the Ping360 and angles increase clockwise seen from above, so 180 centres the sweep on the opposite side (the sonar front). Published `scan_echo` angles remain true head angles (0 = cable side).
+    - Default value: 0 [0..359]
 - `angle_step`
     - Type: integer
     - Description: Sonar angular resolution [degrees]

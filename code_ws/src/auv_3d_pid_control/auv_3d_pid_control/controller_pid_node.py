@@ -66,7 +66,7 @@ class ControllerPidNode(Node):
         self.declare_parameter("hold_xy", True)
         self.declare_parameter("learn_hydro", True)
         self.declare_parameter("command_timeout_sec", 1.0)
-        self.declare_parameter("max_xy_speed", 0.20)  # NED m/s sliding setpoint
+        self.declare_parameter("max_xy_speed", 0.25)  # NED m/s safety cap on sliding setpoint
         self.declare_parameter("heave_priority_depth", 0.25)
 
         # Gains (dwell defaults)

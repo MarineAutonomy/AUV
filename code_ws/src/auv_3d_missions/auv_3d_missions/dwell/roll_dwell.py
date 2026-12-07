@@ -7,13 +7,22 @@ from __future__ import annotations
 
 import math
 from enum import Enum, auto
-from typing import Optional
+from typing import Optional, Tuple
 
-import rclpy
-from geometry_msgs.msg import Quaternion
-from nav_msgs.msg import Odometry
-from rclpy.node import Node
-from std_msgs.msg import Bool, Float64MultiArray, String
+from auv_3d_missions.station_keeping.hold import step_xy_approach
+
+try:
+    import rclpy
+    from geometry_msgs.msg import Quaternion
+    from nav_msgs.msg import Odometry
+    from rcl_interfaces.msg import ParameterDescriptor
+    from rclpy.node import Node
+    from std_msgs.msg import Bool, Float64MultiArray, String
+except ImportError:  # unit tests without a sourced ROS workspace
+    rclpy = None  # type: ignore[assignment]
+    Quaternion = Odometry = ParameterDescriptor = None  # type: ignore[assignment,misc]
+    Node = object  # type: ignore[assignment,misc]
+    Bool = Float64MultiArray = String = None  # type: ignore[assignment,misc]
 
 
 def yaw_from_quat(q: Quaternion) -> float:
@@ -52,6 +61,7 @@ class DwellMission3d(Node):
 
     def __init__(self) -> None:
         super().__init__("dwell_mission_3d")
+        loose = ParameterDescriptor(dynamic_typing=True)
 
         self.declare_parameter("odom_topic", "navigation/odometry")
         self.declare_parameter("pose_reference_topic", "/guidance/pose_reference")
@@ -59,19 +69,20 @@ class DwellMission3d(Node):
         self.declare_parameter("xy_enable_topic", "/guidance/xy_enable")
         self.declare_parameter("status_topic", "/mission/status")
 
-        self.declare_parameter("target_x", 0.0)
-        self.declare_parameter("target_y", 0.0)
-        self.declare_parameter("target_z", 1.0)
-        self.declare_parameter("target_pitch_deg", 0.0)
-        self.declare_parameter("target_yaw_deg", 0.0)
+        self.declare_parameter("target_x", 0.0, loose)
+        self.declare_parameter("target_y", 0.0, loose)
+        self.declare_parameter("target_z", 1.0, loose)
+        self.declare_parameter("target_pitch_deg", 0.0, loose)
+        self.declare_parameter("target_yaw_deg", 0.0, loose)
+        self.declare_parameter("approach_speed", 0.15, loose)
 
-        self.declare_parameter("initial_hold_s", 10.0)
-        self.declare_parameter("cycles", 1)
-        self.declare_parameter("cycle_hold_s", 10.0)
-        self.declare_parameter("roll_hold_s", 4.0)
+        self.declare_parameter("initial_hold_s", 10.0, loose)
+        self.declare_parameter("cycles", 1, loose)
+        self.declare_parameter("cycle_hold_s", 10.0, loose)
+        self.declare_parameter("roll_hold_s", 4.0, loose)
 
-        self.declare_parameter("depth_gate", 0.20)
-        self.declare_parameter("depth_lost_gate", 0.45)
+        self.declare_parameter("depth_gate", 0.20, loose)
+        self.declare_parameter("depth_lost_gate", 0.45, loose)
 
         odom_topic = str(self.get_parameter("odom_topic").value)
         pose_topic = str(self.get_parameter("pose_reference_topic").value)
@@ -83,6 +94,8 @@ class DwellMission3d(Node):
         self._y: Optional[float] = None
         self._z: Optional[float] = None
         self._psi: Optional[float] = None
+        self._xy_ref: Optional[Tuple[float, float]] = None
+        self._last_t = self.get_clock().now()
 
         self._phase = Phase.WAIT_ODOM
         self._phase_t0: Optional[float] = None
@@ -95,7 +108,7 @@ class DwellMission3d(Node):
         self._xy_enable_pub = self.create_publisher(Bool, xy_topic, 10)
         self._status_pub = self.create_publisher(String, status_topic, 10)
         self.create_subscription(Odometry, odom_topic, self._on_odom, 10)
-        self.create_timer(0.1, self._on_timer)
+        self.create_timer(0.05, self._on_timer)
 
         tx = float(self.get_parameter("target_x").value)
         ty = float(self.get_parameter("target_y").value)
@@ -143,18 +156,31 @@ class DwellMission3d(Node):
         elif ez > lost:
             self._xy_enable = False
 
-    def _publish_guidance(self) -> None:
+    def _publish_guidance(self, dt: float) -> None:
+        assert self._x is not None and self._y is not None
         tx = float(self.get_parameter("target_x").value)
         ty = float(self.get_parameter("target_y").value)
         tz = float(self.get_parameter("target_z").value)
         theta_d = math.radians(float(self.get_parameter("target_pitch_deg").value))
         psi_d = wrap_pi(math.radians(float(self.get_parameter("target_yaw_deg").value)))
         phi_d = math.radians(self._roll_cmd_deg)
+        v_app = float(self.get_parameter("approach_speed").value)
 
         self._update_xy_enable(tz)
+        rx, ry = step_xy_approach(
+            self._xy_ref if self._xy_enable else None,
+            self._x,
+            self._y,
+            tx,
+            ty,
+            v_app,
+            dt,
+            xy_enable=self._xy_enable,
+        )
+        self._xy_ref = (rx, ry) if self._xy_enable else None
 
         pose = Float64MultiArray()
-        pose.data = [tx, ty, tz, phi_d, theta_d, psi_d]
+        pose.data = [rx, ry, tz, phi_d, theta_d, psi_d]
         self._pose_ref_pub.publish(pose)
 
         depth = Float64MultiArray()
@@ -224,11 +250,17 @@ class DwellMission3d(Node):
             self._publish_status("dwell_3d: waiting for odometry")
             return
 
+        now = self.get_clock().now()
+        dt = (now - self._last_t).nanoseconds * 1e-9
+        self._last_t = now
+        if dt <= 0.0 or dt > 0.5:
+            dt = 0.05
+
         if self._phase == Phase.WAIT_ODOM:
             self._advance_fsm()
 
         self._advance_fsm()
-        self._publish_guidance()
+        self._publish_guidance(dt)
 
         cycles = max(0, int(self.get_parameter("cycles").value))
         phase = self._phase.name

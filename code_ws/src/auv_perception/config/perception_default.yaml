@@ -1,0 +1,77 @@
+ping360_processor_node:
+  ros__parameters:
+    odom_topic: "navigation/odometry"
+    echo_topic: "/scan_echo"
+    clusters_topic: "/perception/sonar_clusters"
+    publish_every_n_pings: 5
+    dx: 0.25
+    dy: 0.00
+    dz: -0.15
+    # Body bearing of the sonar's angle-0 side (the penetrator/cable side). Our Ping360 cable points
+    # AFT, so 180. A partial angle_sector is centred on the front via driver angle_center:=180
+    # (mav_vehicle_agent default); the 360 default sweeps all round.
+    yaw_deg: 180.0
+    # Ping360 hardware angle is CLOCKWISE from above (head-up) -> +1.0; -1.0 only if head-down.
+    angle_sign: 1.0
+    min_range_m: 0.75
+    max_range_m: 12.0
+    intensity_threshold: 165
+    use_gain_adaptive_threshold: true
+    gain_thresholds: [95, 130, 165]
+    window_duration_s: 16.0
+    max_cloud_points: 2400
+    cluster_radius_m: 0.28
+    min_cluster_hits: 3
+
+frontscan_processor_node:
+  ros__parameters:
+    frontscan_topic: "/frontscan450/range"
+    features_topic: "/perception/frontscan_features"
+    min_blank_m: 0.35
+    max_valid_m: 10.0
+    prominence_db: 9.0
+    emergency_stop_m: 0.40
+    emergency_confirm_pings: 2
+
+vision_detector_node:
+  ros__parameters:
+    image_topic: "/front/image_raw"
+    detections_topic: "/perception/camera_detections_2d"
+    enabled: true
+    downsample: 2
+    # non-overlapping placeholder classes: 1 = framed target (orange), 2 = single blob (red)
+    class_ids: [1, 2]
+    hue_min_deg: [14.0, 345.0]
+    hue_max_deg: [36.0, 10.0]
+    sat_min: [0.40, 0.45]
+    val_min: [0.25, 0.25]
+    min_area_px: [180, 120]
+    pair_posts_mode: [true, false]
+
+world_tracker_node:
+  ros__parameters:
+    odom_topic: "navigation/odometry"
+    sonar_clusters_topic: "/perception/sonar_clusters"
+    frontscan_features_topic: "/perception/frontscan_features"
+    camera_detections_topic: "/perception/camera_detections_2d"
+    tracked_objects_topic: "/perception/tracked_objects"
+    camera_rays_topic: "/perception/camera_rays"
+    range_rays_topic: "/perception/range_rays"
+    nominal_depth_m: 1.00
+    known_class_ids: [2]
+    known_class_widths_m: [0.25]
+    frontscan_dx: 0.35
+    frontscan_dy: 0.00
+    frontscan_dz: 0.00
+    frontscan_yaw_deg: 0.0
+    camera_dx: 0.35
+    camera_dy: 0.00
+    camera_dz: 0.05
+    camera_pitch_deg: 0.0
+    camera_yaw_deg: 0.0
+    camera_calib_width: 640
+    camera_calib_height: 480
+    camera_fx: 560.0
+    camera_fy: 560.0
+    camera_cx: 320.0
+    camera_cy: 240.0

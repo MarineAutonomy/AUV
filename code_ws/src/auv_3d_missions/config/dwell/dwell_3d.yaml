@@ -11,6 +11,8 @@ dwell_mission_3d:
     target_z: 1.0
     target_pitch_deg: 0.0
     target_yaw_deg: 0.0
+    # Mission XY transit speed toward the dwell point (controller owns max_xy_speed cap).
+    approach_speed: 0.15
 
     # Hold level at the point before the first roll cycle
     initial_hold_s: 10.0

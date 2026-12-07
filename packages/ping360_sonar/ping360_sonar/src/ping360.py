@@ -26,6 +26,9 @@ class Ping360_node(Node):
             'gain': [0,0,2],
             'frequency': 740,
             'angle_sector': [360,60,360],
+            # Head angle [deg] a partial angle_sector is centred on. 0 = the cable/penetrator side
+            # (upstream behaviour); 180 = the opposite side, i.e. the sonar front.
+            'angle_center': [0,0,359],
             'scan_threshold': [200,0,255],
             'angle_step': [1,1,20],
             'image_size': [500,200,1000],
@@ -104,7 +107,7 @@ class Ping360_node(Node):
         
         # get current params
         params = self.get_parameters(["gain","frequency","range_max",
-                                   "angle_sector","angle_step",
+                                   "angle_sector","angle_step","angle_center",
                                    "speed_of_sound","image_size", "scan_threshold",
                                     "publish_image","publish_scan","publish_echo"])
         params = dict((param.name, param.value) for param in params)        
@@ -114,7 +117,8 @@ class Ping360_node(Node):
         # start with this as it may be invalid
         self.sonar.configureAngles(params['angle_sector'],
                                    params['angle_step'],
-                                   params['publish_scan'])
+                                   params['publish_scan'],
+                                   params['angle_center'])
         
         self.init_publishers(params['publish_image'],
                              params['publish_scan'],
@@ -137,7 +141,7 @@ class Ping360_node(Node):
         self.scan.angle_increment = self.sonar.angleStep()
 
         size = params['image_size']
-        if size != self.image.step or any([param.name == 'angle_sector' for param in changes]):
+        if size != self.image.step or any([param.name in ('angle_sector', 'angle_center') for param in changes]):
             self.image.step = self.image.width = self.image.height = size
             self.image.data = [0 for _ in range(size*size)]
 

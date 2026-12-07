@@ -23,10 +23,11 @@ heading_speed_controller:
     ki_yaw: 0.05
     kd_yaw: 0.55
 
-    # Pose station-keeping (like 3D kp_xy on absolute NED x,y)
+    # Pose station-keeping (like 3D kp_xy on absolute NED x,y); mission owns approach_speed,
+    # controller owns hard max_xy_speed / max_surge_speed / max_sway_speed safety caps.
     kp_xy: 0.45
     kd_xy: 0.55
-    max_xy_speed: 0.20
+    max_xy_speed: 0.25
 
     max_surge_speed: 0.30
     max_sway_speed: 0.20

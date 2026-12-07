@@ -14,6 +14,8 @@ station_keeping_mission_3d:
     target_roll_deg: 0.0
     target_pitch_deg: 0.0
     target_yaw_deg: 0.0
+    # Mission XY transit speed toward the hold point (controller owns max_xy_speed cap).
+    approach_speed: 0.15
 
     # Arm XY only after depth is close; drop XY if depth is lost.
     depth_gate: 0.20

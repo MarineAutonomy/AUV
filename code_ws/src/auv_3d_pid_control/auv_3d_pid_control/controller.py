@@ -138,7 +138,7 @@ class DepthPidController:
     hold_xy: bool = True
     learn_hydro: bool = True
     # Approach absolute XY at this NED speed (m/s); PD tracks the slide.
-    max_xy_speed: float = 0.20
+    max_xy_speed: float = 0.25
     # Extra heave-priority bleed (on top of mission xy_enable).
     heave_priority_depth: float = 0.25
 
@@ -148,8 +148,8 @@ class DepthPidController:
     _xy_enabled_prev: bool = False
     _int_u: float = 0.0
     _int_v: float = 0.0
-    _prev_eu: Optional[float] = None
-    _prev_ev: Optional[float] = None
+    _prev_u: Optional[float] = None
+    _prev_v: Optional[float] = None
 
     def reset(self) -> None:
         self.z_integral = 0.0
@@ -160,7 +160,7 @@ class DepthPidController:
 
     def _reset_speed(self) -> None:
         self._int_u = self._int_v = 0.0
-        self._prev_eu = self._prev_ev = None
+        self._prev_u = self._prev_v = None
 
     def _speed_xy(
         self, state: PoseState, speed_ref: tuple[float, float], dt: float, xy_enable: bool
@@ -171,16 +171,18 @@ class DepthPidController:
             return 0.0, 0.0
         s = self.speed_gains
         u_d, v_d = float(speed_ref[0]), float(speed_ref[1])
-        eu = u_d - float(state.u)
-        ev = v_d - float(state.v)
+        u_meas, v_meas = float(state.u), float(state.v)
+        eu = u_d - u_meas
+        ev = v_d - v_meas
         h = max(float(dt), 1e-3)
         self._int_u = float(np.clip(self._int_u + eu * h, -s.u_integral_limit, s.u_integral_limit))
         self._int_v = float(np.clip(self._int_v + ev * h, -s.v_integral_limit, s.v_integral_limit))
-        deu = 0.0 if self._prev_eu is None else (eu - self._prev_eu) / h
-        dev = 0.0 if self._prev_ev is None else (ev - self._prev_ev) / h
-        self._prev_eu, self._prev_ev = eu, ev
-        cu = u_d + s.kp_u * eu + s.ki_u * self._int_u + s.kd_u * deu
-        cv = v_d + s.kp_v * ev + s.ki_v * self._int_v + s.kd_v * dev
+        # Derivative on measurement (-du/dt, -dv/dt) avoids kd kick on u_d/v_d setpoint steps.
+        du = 0.0 if self._prev_u is None else (u_meas - self._prev_u) / h
+        dv = 0.0 if self._prev_v is None else (v_meas - self._prev_v) / h
+        self._prev_u, self._prev_v = u_meas, v_meas
+        cu = u_d + s.kp_u * eu + s.ki_u * self._int_u - s.kd_u * du
+        cv = v_d + s.kp_v * ev + s.ki_v * self._int_v - s.kd_v * dv
         cu = float(np.clip(cu, -s.max_surge_speed, s.max_surge_speed))
         cv = float(np.clip(cv, -s.max_sway_speed, s.max_sway_speed))
         return s.speed_cmd_to_force * cu, s.speed_cmd_to_force * cv
@@ -227,9 +229,17 @@ class DepthPidController:
         ww = R @ wb
 
         ez = float(ref.z) - float(state.z)
-        self.z_integral += ez * max(dt, 0.0)
-        lim_i = float(g.z_integral_limit)
-        self.z_integral = float(np.clip(self.z_integral, -lim_i, lim_i))
+        lim = self.limits.as_array()
+        Fz_pd = g.kp_z * ez - g.kd_z * vw[2] + g.heave_bias
+        Fz_pre = Fz_pd + g.ki_z * self.z_integral
+        # Anti-windup: stop winding z_integral deeper into saturation during large dives/ascents
+        # so fast depth steps or high dive speeds do not overshoot target depth.
+        pushing_pos_sat = Fz_pre >= lim[2] and ez > 0.0
+        pushing_neg_sat = Fz_pre <= -lim[2] and ez < 0.0
+        if not (pushing_pos_sat or pushing_neg_sat):
+            self.z_integral += ez * max(dt, 0.0)
+            lim_i = float(g.z_integral_limit)
+            self.z_integral = float(np.clip(self.z_integral, -lim_i, lim_i))
 
         Fx = Fy = 0.0  # world-frame pose-mode force
         Fu = Fv = 0.0  # body-frame speed-mode force
@@ -245,12 +255,7 @@ class DepthPidController:
                 Fx = g.kp_xy * (x_cmd - state.x) - g.kd_xy * vw[0]
                 Fy = g.kp_xy * (y_cmd - state.y) - g.kd_xy * vw[1]
 
-        Fz = (
-            g.kp_z * ez
-            - g.kd_z * vw[2]
-            + g.heave_bias
-            + g.ki_z * self.z_integral
-        )  # + = DOWN
+        Fz = Fz_pd + g.ki_z * self.z_integral  # + = DOWN
 
         # Belt-and-braces: bleed XY if depth error is still large.
         gate = max(float(self.heave_priority_depth), 1e-3)
@@ -279,7 +284,6 @@ class DepthPidController:
             if pitch_held:
                 pitch_cmd -= float(d_pitch @ self.c_hat)
 
-        lim = self.limits.as_array()
         if speed_ref is not None:
             # Speed mode is bounded by its own max_*_speed (same PWM ceiling as 2D);
             # lim_surge / lim_sway stay the pose-mode (station keeping) authority.

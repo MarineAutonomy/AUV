@@ -1,0 +1,29 @@
+gate_mission_3d:
+  ros__parameters:
+    odom_topic: "navigation/odometry"
+    sonar_clusters_topic: "/perception/sonar_clusters"
+    camera_rays_topic: "/perception/camera_rays"
+    range_rays_topic: "/perception/range_rays"
+    pose_reference_topic: "/guidance/pose_reference"
+    depth_reference_topic: "/guidance/depth_reference"
+    xy_enable_topic: "/guidance/xy_enable"
+    status_topic: "/mission/status"
+    gate_estimate_topic: "/mission/gate_estimate"
+
+    # Gate geometry (placeholder until the exact spec is set)
+    gate_width_m: 1.50
+    gate_width_tol_m: 0.35
+    gate_class_id: 1
+
+    search_depth_m: 1.00
+    search_heading_deg: 0.0
+    search_speed_mps: 0.10
+    max_search_distance_m: 8.0
+    search_sweep_deg: 25.0
+    search_timeout_s: 60.0
+    standoff_distance_m: 2.50
+    approach_speed_mps: 0.18
+    dive_speed_mps: 0.15
+    transit_speed_mps: 0.20
+    exit_distance_m: 1.80
+    require_corridor_clear: true
