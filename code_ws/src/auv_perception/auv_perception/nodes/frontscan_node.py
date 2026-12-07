@@ -25,7 +25,9 @@ try:
 except ImportError:
     FrontScanSonar = None  # type: ignore[assignment,misc]
 
+from . import spin_node
 from ..frontscan import FrontScanConfig, FrontScanProcessor
+from ..pose_sync import stamp_to_sec
 from ..wire import encode_frontscan_features
 
 
@@ -74,13 +76,12 @@ class FrontScanProcessorNode(Node):
             return
         if start_mm / 1000.0 > self._proc.cfg.emergency_stop_m:
             self.get_logger().warn(
-                f"Frontscan start_mm={start_mm}mm > emergency_stop_m={self._proc.cfg.emergency_stop_m:.2f}m; "
+                f"Frontscan start_mm={start_mm}mm > "
+                f"emergency_stop_m={self._proc.cfg.emergency_stop_m:.2f}m; "
                 "near-field emergency stop is blind.",
                 throttle_duration_sec=10.0,
             )
-        now_s = self.get_clock().now().nanoseconds * 1e-9
-        sec = float(msg.header.stamp.sec) + 1e-9 * float(msg.header.stamp.nanosec)
-        t = sec if sec > 0.0 else now_s
+        t = stamp_to_sec(msg.header.stamp, self.get_clock().now().nanoseconds * 1e-9)
         feat = self._proc.process_profile(
             stamp=t,
             start_mm=start_mm,
@@ -94,13 +95,7 @@ class FrontScanProcessorNode(Node):
 
 
 def main(args=None) -> None:
-    rclpy.init(args=args)
-    node = FrontScanProcessorNode()
-    try:
-        rclpy.spin(node)
-    finally:
-        node.destroy_node()
-        rclpy.shutdown()
+    spin_node(FrontScanProcessorNode, args)
 
 
 if __name__ == "__main__":

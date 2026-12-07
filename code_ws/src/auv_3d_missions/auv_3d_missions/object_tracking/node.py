@@ -28,6 +28,7 @@ except ImportError:
     Node = object  # type: ignore[assignment,misc]
     Bool = Float64MultiArray = String = None  # type: ignore[assignment,misc]
 
+from auv_perception.model_select import select_camera_model
 from auv_perception.pose_sync import TimedPose, euler_from_quat
 from auv_perception.wire import decode_frontscan_features, decode_tracked_objects
 from auv_perception.world_tracker import TrackedObject
@@ -50,6 +51,10 @@ class ObjectTrackMission3dNode(Node):
         self.declare_parameter("xy_enable_topic", "/guidance/xy_enable")
         self.declare_parameter("status_topic", "/mission/status")
 
+        # Optional camera model (vehicle_data/models/registry.yaml). When set, perception must run it and the
+        # target class is camera_class_name's id ('' = any class). Unset: target_class_id is used.
+        self.declare_parameter("camera_model", "")
+        self.declare_parameter("camera_class_name", "")
         self.declare_parameter("target_class_id", -1, loose)
         self.declare_parameter("search_depth_m", 1.00, loose)
         self.declare_parameter("search_heading_deg", 0.0, loose)
@@ -63,9 +68,15 @@ class ObjectTrackMission3dNode(Node):
         self.declare_parameter("hold_duration_s", 0.0, loose)
 
         p = lambda name: self.get_parameter(name).value
+        target_class_id = int(p("target_class_id"))
+        model = str(p("camera_model")).strip()
+        if model:
+            target_class_id = select_camera_model(
+                self, model, str(p("camera_class_name")).strip()
+            ).class_id
         self._mission = ObjectTrackMissionCore(
             ObjectTrackMissionParams(
-                target_class_id=int(p("target_class_id")),
+                target_class_id=target_class_id,
                 search_depth_m=float(p("search_depth_m")),
                 search_heading_deg=float(p("search_heading_deg")),
                 search_speed_mps=float(p("search_speed_mps")),

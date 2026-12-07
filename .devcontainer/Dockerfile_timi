@@ -78,10 +78,60 @@ COPY --chown=${USERNAME}:${USERNAME} requirements.txt /home/${USERNAME}/requirem
 
 RUN pip3 install --upgrade pip \
  && pip3 install --no-cache-dir -r requirements.txt \
- && pip3 install --no-cache-dir --no-deps ultralytics
+ && pip3 install --no-cache-dir --no-deps ultralytics==8.4.230
+
+# -------------------- YOLO on the Orin GPU (auv_perception yolo_detector_node) --------------------
+# CUDA PyTorch for JetPack 6.2 / CUDA 12.6 (same index as Dockerfile). numpy stays at 1.26.4:
+# the apt OpenCV / cv_bridge are built for numpy 1.x and fail to import under numpy 2.
+# ultralytics is --no-deps above (its opencv-python wheel would shadow the apt cv2), so its other
+# runtime deps are listed here; onnx/onnxslim are for `yolo export format=engine` (TensorRT itself
+# ships with the l4t-jetpack base).
+# torch 2.9+ from the Jetson index links libcudss.so.0 (NVIDIA cuDSS, a sparse-solver library) that the
+# l4t-jetpack r36.4 base image does not ship; without it `import torch` fails with
+# "libcudss.so.0: cannot open shared object file". Install NVIDIA's Jetson (linux-aarch64, CUDA 12) build.
+# Keep CUDSS_VERSION on the 0.x line (soname libcudss.so.0); 1.x changes the soname.
+ARG CUDSS_VERSION=0.7.1.4
+ARG CUDSS_SHA256=f283c31b6badf4a5277014295705eac8e6e28f27de30d746719ea1cef7a750b8
+# Runs as root instead of `sudo`: setuid binaries do not work when this arm64 image is cross-built under QEMU.
+USER root
+RUN set -e; \
+    curl -fsSL -o /tmp/cudss.tar.xz "https://developer.download.nvidia.com/compute/cudss/redist/libcudss/linux-aarch64/libcudss-linux-aarch64-${CUDSS_VERSION}_cuda12-archive.tar.xz"; \
+    echo "${CUDSS_SHA256}  /tmp/cudss.tar.xz" | sha256sum -c -; \
+    mkdir /tmp/cudss; \
+    python3 -c "import tarfile; tarfile.open('/tmp/cudss.tar.xz').extractall('/tmp/cudss')"; \
+    mkdir -p /usr/local/cudss; \
+    cp -a /tmp/cudss/*/lib /tmp/cudss/*/include /usr/local/cudss/; \
+    echo /usr/local/cudss/lib > /etc/ld.so.conf.d/cudss.conf; \
+    ldconfig; \
+    ldconfig -p | grep -q "libcudss.so.0"; \
+    rm -rf /tmp/cudss /tmp/cudss.tar.xz
+USER ${USERNAME}
+
+# --index-url here is the Jetson index only (no PyPI fallback), so torch is the only thing taken from it.
+# Pinned to the pair verified on that index (torch 2.11.0 / torchvision 0.26.0) so rebuilds are reproducible.
+RUN pip3 install --no-cache-dir --index-url https://pypi.jetson-ai-lab.io/jp6/cu126 \
+      torch==2.11.0 torchvision==0.26.0
+
+# numpy is pinned from PyPI in a separate step: torchvision can pull numpy 2.x, and the pin reverts it.
+RUN pip3 install --no-cache-dir "numpy==1.26.4" polars ultralytics-thop nvidia-ml-py onnx onnxslim
+
+# Separate layer so a failing check does not throw away the (large) torch download above.
+RUN python3 -c "import numpy, cv2, torch, torchvision, ultralytics; \
+assert numpy.__version__ == '1.26.4', numpy.__version__; \
+print('numpy', numpy.__version__, '| cv2', cv2.__version__, '| torch', torch.__version__, \
+'| torchvision', torchvision.__version__, '| ultralytics', ultralytics.__version__, \
+'| cuda build', torch.version.cuda)"
 
 # -------------------- Arduino CLI setup --------------------
-RUN curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | sh
+# Pinned: install.sh from master always takes the newest release, and 1.6.0 segfaults while
+# reading the library index when this arm64 image is cross-built under QEMU. 1.4.1 is verified.
+ARG ARDUINO_CLI_VERSION=1.4.1
+RUN mkdir -p /home/${USERNAME}/bin \
+ && curl -fsSL -o /tmp/arduino-cli.tar.gz \
+      "https://github.com/arduino/arduino-cli/releases/download/v${ARDUINO_CLI_VERSION}/arduino-cli_${ARDUINO_CLI_VERSION}_Linux_ARM64.tar.gz" \
+ && tar -xzf /tmp/arduino-cli.tar.gz -C /home/${USERNAME}/bin arduino-cli \
+ && rm /tmp/arduino-cli.tar.gz \
+ && /home/${USERNAME}/bin/arduino-cli version
 ENV PATH="/home/${USERNAME}/bin:${PATH}"
 ENV ARDUINO_DATA="/home/${USERNAME}/.arduino15"
 

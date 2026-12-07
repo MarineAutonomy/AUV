@@ -8,6 +8,8 @@ object_track_mission_3d:
     xy_enable_topic: "/guidance/xy_enable"
     status_topic: "/mission/status"
 
+    camera_model: ""          # optional registry model; "" = use target_class_id below
+    camera_class_name: ""     # with camera_model: label to track ('' = any class)
     target_class_id: -1
     search_depth_m: 1.00
     search_heading_deg: 0.0

@@ -303,6 +303,9 @@ class WorldObjectTracker:
         beam_yaw = math.atan2(dir_ned[1], dir_ned[0])
         half_beam = math.radians(self.cfg.frontscan_half_beam_deg)
 
+        best: Optional[TrackedObject] = None
+        best_err_r = 0.0
+        best_ang = half_beam
         for tr in self._tracks:
             rel_n = tr.n - origin[0]
             rel_e = tr.e - origin[1]
@@ -310,14 +313,16 @@ class WorldObjectTracker:
             if exp_r < 0.35:
                 continue
             ang = abs(wrap_to_pi(math.atan2(rel_e, rel_n) - beam_yaw))
-            if ang <= half_beam and abs(feat.strongest_range_m - exp_r) <= 0.90:
-                err_r = feat.strongest_range_m - exp_r
-                ux, uy = math.cos(beam_yaw), math.sin(beam_yaw)
-                best_gain = self.cfg.alpha_frontscan_range
-                tr.n += best_gain * err_r * ux
-                tr.e += best_gain * err_r * uy
-                tr.confidence = min(1.0, tr.confidence + 0.10)
-                tr.frontscan_hits += 1
-                tr.last_update_t = max(tr.last_update_t, feat.t)
-                return tr
-        return None
+            err_r = feat.strongest_range_m - exp_r
+            if ang <= best_ang and abs(err_r) <= 0.90:
+                best, best_err_r, best_ang = tr, err_r, ang
+        if best is None:
+            return None
+
+        gain = self.cfg.alpha_frontscan_range
+        best.n += gain * best_err_r * math.cos(beam_yaw)
+        best.e += gain * best_err_r * math.sin(beam_yaw)
+        best.confidence = min(1.0, best.confidence + 0.10)
+        best.frontscan_hits += 1
+        best.last_update_t = max(best.last_update_t, feat.t)
+        return best

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from .pose_sync import (
     PoseHistoryBuffer,
@@ -55,7 +55,7 @@ class WorldEchoPoint:
     e: float
     d: float
     intensity: float
-    bearing_body: float
+    bearing_sensor: float  # angle_sign * head angle, in the sonar frame (add yaw_deg for body)
 
 
 @dataclass(frozen=True)
@@ -219,7 +219,7 @@ class Ping360WorldCloud:
                     e=e_w,
                     d=d_w,
                     intensity=inten,
-                    bearing_body=bearing_s,
+                    bearing_sensor=bearing_s,
                 )
             )
             added += 1
@@ -256,21 +256,34 @@ class Ping360WorldCloud:
         order = sorted(
             range(len(self._cloud)), key=lambda i: self._cloud[i].intensity, reverse=True
         )
+        # Grid of eff_radius cells: every neighbour within eff_radius is in the 3x3 block.
+        grid: Dict[Tuple[int, int], List[int]] = {}
+        for i, pt in enumerate(self._cloud):
+            key = (int(math.floor(pt.n / eff_radius)), int(math.floor(pt.e / eff_radius)))
+            grid.setdefault(key, []).append(i)
         clusters: List[SonarCluster] = []
-        base_thresh = min(self.cfg.gain_intensity_thresholds) if self.cfg.use_gain_adaptive_threshold else self.cfg.intensity_threshold
+        base_thresh = (
+            min(self.cfg.gain_intensity_thresholds)
+            if self.cfg.use_gain_adaptive_threshold
+            else self.cfg.intensity_threshold
+        )
 
         for seed_idx in order:
             if used[seed_idx]:
                 continue
             seed = self._cloud[seed_idx]
+            gn = int(math.floor(seed.n / eff_radius))
+            ge = int(math.floor(seed.e / eff_radius))
             member_indices = [seed_idx]
-            for j in order:
-                if j == seed_idx or used[j]:
-                    continue
-                dn = self._cloud[j].n - seed.n
-                de = self._cloud[j].e - seed.e
-                if dn * dn + de * de <= r2:
-                    member_indices.append(j)
+            for kn in (gn - 1, gn, gn + 1):
+                for ke in (ge - 1, ge, ge + 1):
+                    for j in grid.get((kn, ke), ()):
+                        if j == seed_idx or used[j]:
+                            continue
+                        dn = self._cloud[j].n - seed.n
+                        de = self._cloud[j].e - seed.e
+                        if dn * dn + de * de <= r2:
+                            member_indices.append(j)
 
             if len(member_indices) < min_hits:
                 continue

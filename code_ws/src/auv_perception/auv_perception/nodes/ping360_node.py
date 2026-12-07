@@ -27,14 +27,15 @@ try:
 except ImportError:
     SonarEcho = None  # type: ignore[assignment,misc]
 
+from . import spin_node
 from ..ping360 import Ping360Config, Ping360WorldCloud
-from ..pose_sync import PoseHistoryBuffer, SensorExtrinsics, TimedPose, euler_from_quat
+from ..pose_sync import (
+    PoseHistoryBuffer,
+    SensorExtrinsics,
+    stamp_to_sec,
+    timed_pose_from_odometry,
+)
 from ..wire import encode_sonar_clusters
-
-
-def _stamp_sec(stamp_msg, fallback: float) -> float:
-    s = float(getattr(stamp_msg, "sec", 0)) + 1e-9 * float(getattr(stamp_msg, "nanosec", 0))
-    return s if s > 0.0 else fallback
 
 
 class Ping360ProcessorNode(Node):
@@ -110,20 +111,7 @@ class Ping360ProcessorNode(Node):
         return self.get_clock().now().nanoseconds * 1e-9
 
     def _on_odom(self, msg: Odometry) -> None:
-        t = _stamp_sec(msg.header.stamp, self._now_sec())
-        q = msg.pose.pose.orientation
-        r, pt, y = euler_from_quat(float(q.x), float(q.y), float(q.z), float(q.w))
-        self._pose_buf.push(
-            TimedPose(
-                t=t,
-                x=float(msg.pose.pose.position.x),
-                y=float(msg.pose.pose.position.y),
-                z=float(msg.pose.pose.position.z),
-                roll=r,
-                pitch=pt,
-                yaw=y,
-            )
-        )
+        self._pose_buf.push(timed_pose_from_odometry(msg, self._now_sec()))
 
     def _on_echo(self, msg) -> None:
         range_m = float(msg.range)
@@ -135,7 +123,7 @@ class Ping360ProcessorNode(Node):
                 "increase Ping360 range_max in GUI if targets are further.",
                 throttle_duration_sec=10.0,
             )
-        t = _stamp_sec(msg.header.stamp, self._now_sec())
+        t = stamp_to_sec(msg.header.stamp, self._now_sec())
         self._cloud.ingest_echo(
             stamp=t,
             angle_rad=float(msg.angle),
@@ -153,13 +141,7 @@ class Ping360ProcessorNode(Node):
 
 
 def main(args=None) -> None:
-    rclpy.init(args=args)
-    node = Ping360ProcessorNode()
-    try:
-        rclpy.spin(node)
-    finally:
-        node.destroy_node()
-        rclpy.shutdown()
+    spin_node(Ping360ProcessorNode, args)
 
 
 if __name__ == "__main__":

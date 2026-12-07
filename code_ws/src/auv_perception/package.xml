@@ -11,14 +11,19 @@
   <depend>std_msgs</depend>
   <depend>nav_msgs</depend>
   <depend>sensor_msgs</depend>
-  <depend>geometry_msgs</depend>
+  <depend>rcl_interfaces</depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <!-- HSV detector uses OpenCV when it imports (falls back to NumPy). yolo_detector_node also
+       needs torch + ultralytics, which come from pip in Dockerfile_timi (no rosdep keys). -->
+  <exec_depend>python3-opencv</exec_depend>
+  <!-- Sensor driver messages (packages/ underlay); nodes log a warning and idle if absent. -->
+  <exec_depend>ping360_sonar_msgs</exec_depend>
+  <exec_depend>frontscan_ros2</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>ament_index_python</exec_depend>
 
-  <test_depend>ament_copyright</test_depend>
-  <test_depend>ament_flake8</test_depend>
-  <test_depend>ament_pep257</test_depend>
   <test_depend>python3-pytest</test_depend>
 
   <export>

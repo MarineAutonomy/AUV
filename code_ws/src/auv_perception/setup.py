@@ -30,7 +30,9 @@ setup(
             "ping360_processor_node = auv_perception.nodes.ping360_node:main",
             "frontscan_processor_node = auv_perception.nodes.frontscan_node:main",
             "vision_detector_node = auv_perception.nodes.vision_node:main",
+            "yolo_detector_node = auv_perception.nodes.yolo_node:main",
             "world_tracker_node = auv_perception.nodes.tracker_node:main",
+            "auv_models = auv_perception.model_tools:main",
         ],
     },
 )

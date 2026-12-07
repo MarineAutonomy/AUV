@@ -1,0 +1,29 @@
+# Copy to vehicle_data/models/registry.yaml (gitignored) and list the trained models on the vehicle.
+#
+# Each entry is one trained network. The perception node loads ALL of them at startup and runs
+# only the one a mission selects (`camera_model`). Paths are relative to this folder.
+#
+# Build the engine ON the Jetson (TensorRT engines are tied to the GPU/TensorRT version):
+#   auv_models export gate
+# Check every entry (file loads, warm-up, labels match) before a run:
+#   auv_models check
+models:
+  gate:
+    file: gate/model.engine      # the TensorRT engine the node loads (.pt/.onnx also load, slower)
+    source: gate/model.pt        # the trained weights the engine is exported from (for auv_models export)
+    classes:                     # model label -> class_id published to the tracker and missions
+      gate: 1
+    conf_threshold: 0.35
+    iou_threshold: 0.5
+    imgsz: 640
+    notes: "example: replace with the dataset/version this was trained on"
+
+  buoy:
+    file: buoy/model.engine
+    source: buoy/model.pt
+    classes:
+      buoy: 2
+    conf_threshold: 0.35
+    iou_threshold: 0.5
+    imgsz: 640
+    notes: "example: replace with the dataset/version this was trained on"

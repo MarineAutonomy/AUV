@@ -2,9 +2,11 @@ import math
 from typing import List, Tuple
 
 import numpy as np
+import pytest
 
 from auv_perception.frontscan import (
     FrontScanConfig,
+    FrontScanFeatures,
     FrontScanProcessor,
     make_range_ray,
 )
@@ -16,14 +18,17 @@ from auv_perception.pose_sync import (
     mat_t_vec,
     rot_zyx,
     sensor_origin_ned,
+    timed_pose_from_odometry,
     wrap_to_pi,
 )
 from auv_perception.vision import (
+    opencv_available,
     CameraConfig,
     CameraIntrinsics,
     CameraProjector,
     Detection2D,
     HsvClassSpec,
+    _label_components,
     detect_hsv_targets_rgb8,
 )
 from auv_perception.wire import (
@@ -41,6 +46,8 @@ from auv_perception.wire import (
     encode_tracked_objects,
 )
 from auv_perception.world_tracker import WorldObjectTracker, WorldTrackerConfig
+
+BACKENDS = ["numpy"] + (["opencv"] if opencv_available() else [])
 
 
 def _synth_echo(
@@ -146,7 +153,8 @@ def test_ping360_motion_unwarp_clusters_and_wall_rejection():
     assert len(wall_clusters) >= 3  # dense wall: many adjacent clusters, no empty gap
 
 
-def test_hsv_detector_single_buoy_and_two_post_gate():
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_hsv_detector_single_buoy_and_two_post_gate(backend):
     w, h = 320, 240
     img = np.zeros((h, w, 3), dtype=np.uint8)
     img[:, :] = (10, 45, 70)  # blue-green pool background
@@ -160,7 +168,7 @@ def test_hsv_detector_single_buoy_and_two_post_gate():
         HsvClassSpec(class_id=1, hue_min_deg=15.0, hue_max_deg=38.0, pair_posts_mode=True),
         HsvClassSpec(class_id=2, hue_min_deg=345.0, hue_max_deg=12.0, pair_posts_mode=False),
     ]
-    dets = detect_hsv_targets_rgb8(img.tobytes(), w, h, stamp=5.0, specs=specs, downsample=2)
+    dets = detect_hsv_targets_rgb8(img.tobytes(), w, h, stamp=5.0, specs=specs, downsample=2, backend=backend)
     by_cls = {d.class_id: d for d in dets}
     assert 1 in by_cls and 2 in by_cls
     gate_d = by_cls[1]
@@ -179,7 +187,7 @@ def test_general_world_object_tracker_fuses_sonar_camera_800x600_and_frontscan()
         intrinsics=CameraIntrinsics(calib_width=640, calib_height=480, fx=560.0, fy=560.0),
     )
     proj = CameraProjector(cam_cfg)
-    fs_proc = FrontScanProcessor(FrontScanConfig(extrinsics=SensorExtrinsics(dx=0.35)))
+    fs_proc = FrontScanProcessor(FrontScanConfig())
     tracker = WorldObjectTracker(
         WorldTrackerConfig(nominal_depth_m=0.80, known_class_widths_m={2: 0.30})
     )
@@ -201,8 +209,6 @@ def test_general_world_object_tracker_fuses_sonar_camera_800x600_and_frontscan()
         )
 
     # 1. Unclassified Ping360 cluster with +0.20 m range bias & unknown depth:
-    from auv_perception.ping360 import SonarCluster
-
     tracker.update_sonar_clusters(
         20.1,
         [
@@ -243,7 +249,9 @@ def test_general_world_object_tracker_fuses_sonar_camera_800x600_and_frontscan()
     # 3. Aim nose directly at buoy and fuse Frontscan radial range:
     aim_yaw = math.atan2(true_buoy[1] - 1.0, true_buoy[0] - 1.0)
     p_aim = TimedPose(21.1, 1.0, 0.0, 1.55, 0.0, 0.0, aim_yaw)
-    true_fs_r = math.hypot(true_buoy[0] - (1.0 + 0.35 * math.cos(aim_yaw)), true_buoy[1] - 0.35 * math.sin(aim_yaw))
+    true_fs_r = math.hypot(
+        true_buoy[0] - (1.0 + 0.35 * math.cos(aim_yaw)), true_buoy[1] - 0.35 * math.sin(aim_yaw)
+    )
     prof = [-45.0] * 500
     bin_idx = int(round((true_fs_r / 5.0) * 500))
     prof[bin_idx] = -12.0
@@ -259,9 +267,40 @@ def test_general_world_object_tracker_fuses_sonar_camera_800x600_and_frontscan()
     assert abs(tr.d - true_buoy[2]) < 0.06
 
 
+def test_frontscan_refines_track_closest_to_beam_axis():
+    """Two tracks inside the 4.5 deg half-beam: the range goes to the one on the axis."""
+    def cl(n, e):
+        return SonarCluster(n=n, e=e, d=1.0, radius_m=0.15, hits=6, mean_intensity=200.0, weight=50.0)
+
+    tracker = WorldObjectTracker(WorldTrackerConfig(association_gate_m=0.3))
+    tracker.update_sonar_clusters(10.0, [cl(5.0, 0.30), cl(5.2, 0.0)])  # off-axis listed first
+    off_axis, on_axis = tracker.tracks
+    pose = TimedPose(10.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0)
+    feat = FrontScanFeatures(10.0, 5.0, 5.0, 20.0, -45.0, False)
+    assert tracker.update_frontscan(feat, pose) is on_axis
+    assert on_axis.frontscan_hits == 1 and off_axis.frontscan_hits == 0
+    assert on_axis.n < 5.2
+
+
+def test_timed_pose_from_odometry_reads_ned_pose_and_stamp():
+    from types import SimpleNamespace as NS
+
+    yaw = math.radians(30.0)
+    msg = NS(
+        header=NS(stamp=NS(sec=12, nanosec=500_000_000)),
+        pose=NS(pose=NS(
+            position=NS(x=1.0, y=-2.0, z=0.8),
+            orientation=NS(x=0.0, y=0.0, z=math.sin(yaw / 2), w=math.cos(yaw / 2)),
+        )),
+    )
+    p = timed_pose_from_odometry(msg, fallback_t=99.0)
+    assert abs(p.t - 12.5) < 1e-9 and (p.x, p.y, p.z) == (1.0, -2.0, 0.8)
+    assert abs(p.yaw - yaw) < 1e-9 and abs(p.roll) < 1e-12 and abs(p.pitch) < 1e-12
+    msg.header.stamp = NS(sec=0, nanosec=0)
+    assert timed_pose_from_odometry(msg, fallback_t=99.0).t == 99.0
+
+
 def test_wire_codecs_round_trip():
-    from auv_perception.frontscan import FrontScanFeatures
-    from auv_perception.ping360 import SonarCluster
     from auv_perception.world_tracker import TrackedObject
 
     t_cl, cl_out = decode_sonar_clusters(
@@ -434,14 +473,15 @@ def test_frontscan_emergency_debounce_and_scan_window_bounds():
     assert f3 is not None and f3.emergency_blocked
 
 
-def test_hsv_single_wide_close_post_does_not_fake_gate_pair():
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_hsv_single_wide_close_post_does_not_fake_gate_pair(backend):
     w, h = 640, 480
     img = np.zeros((h, w, 3), dtype=np.uint8)
     img[:, :] = (10, 45, 70)
     # Single wide close orange post (36 px wide, NO middle gap!):
     img[80:400, 300:336] = (240, 120, 15)
     specs = [HsvClassSpec(class_id=1, hue_min_deg=14.0, hue_max_deg=36.0, pair_posts_mode=True)]
-    dets = detect_hsv_targets_rgb8(img.tobytes(), w, h, stamp=5.0, specs=specs, downsample=2)
+    dets = detect_hsv_targets_rgb8(img.tobytes(), w, h, stamp=5.0, specs=specs, downsample=2, backend=backend)
     assert len(dets) == 1
     assert dets[0].u_left_px is None and dets[0].u_right_px is None
     assert dets[0].confidence <= 0.30
@@ -451,8 +491,235 @@ def test_hsv_single_wide_close_post_does_not_fake_gate_pair():
     img_far[:, :] = (10, 45, 70)
     img_far[200:270, 260:270] = (240, 120, 15)
     img_far[200:270, 370:380] = (240, 120, 15)
-    dets_far = detect_hsv_targets_rgb8(img_far.tobytes(), w, h, stamp=6.0, specs=specs, downsample=2)
+    dets_far = detect_hsv_targets_rgb8(
+        img_far.tobytes(), w, h, stamp=6.0, specs=specs, downsample=2, backend=backend
+    )
     assert len(dets_far) == 1
     assert dets_far[0].u_left_px is not None and dets_far[0].u_right_px is not None
     assert abs(dets_far[0].u_left_px - 264.0) < 4.0 and abs(dets_far[0].u_right_px - 374.0) < 4.0
 
+
+# --- Same-colour objects must stay separate detections --------------------------------------
+
+_WATER = (10, 45, 70)
+_RED = (230, 20, 25)
+_ORANGE = (240, 110, 15)
+_RED_SPEC = HsvClassSpec(class_id=2, hue_min_deg=345.0, hue_max_deg=12.0, pair_posts_mode=False)
+_GATE_SPEC = HsvClassSpec(class_id=1, hue_min_deg=14.0, hue_max_deg=36.0, pair_posts_mode=True)
+
+
+def _scene(w=640, h=480):
+    img = np.zeros((h, w, 3), dtype=np.uint8)
+    img[:, :] = _WATER
+    return img
+
+
+def _disc(img, cu, cv, r, color):
+    yy, xx = np.mgrid[0:img.shape[0], 0:img.shape[1]]
+    img[(xx - cu) ** 2 + (yy - cv) ** 2 <= r * r] = color
+
+
+def _detect(img, spec, backend, ds=2):
+    h, w = img.shape[:2]
+    return detect_hsv_targets_rgb8(
+        img.tobytes(), w, h, stamp=1.0, specs=[spec], downsample=ds, backend=backend
+    )
+
+
+def test_label_components_matches_flood_fill_reference():
+    from collections import deque
+
+    def reference(m, conn8):
+        h, w = m.shape
+        lab = np.zeros((h, w), int)
+        n = 0
+        nb = [(dy, dx) for dy in (-1, 0, 1) for dx in (-1, 0, 1)
+              if (dy or dx) and (conn8 or not (dy and dx))]
+        for y in range(h):
+            for x in range(w):
+                if m[y, x] and not lab[y, x]:
+                    n += 1
+                    lab[y, x] = n
+                    q = deque([(y, x)])
+                    while q:
+                        cy, cx = q.popleft()
+                        for dy, dx in nb:
+                            ny, nx = cy + dy, cx + dx
+                            if 0 <= ny < h and 0 <= nx < w and m[ny, nx] and not lab[ny, nx]:
+                                lab[ny, nx] = n
+                                q.append((ny, nx))
+        return lab, n
+
+    rng = np.random.default_rng(7)
+    for slack, conn8 in ((1, True), (0, False)):
+        for _ in range(150):
+            m = rng.random((int(rng.integers(3, 40)), int(rng.integers(3, 50)))) < rng.choice(
+                [0.1, 0.3, 0.5, 0.7]
+            )
+            ref, n_ref = reference(m, conn8)
+            mine, n = _label_components(m, slack=slack)
+            assert n == n_ref
+            # identical partition, labels may be numbered differently
+            assert len(set(zip(ref.ravel().tolist(), mine.ravel().tolist()))) == n_ref + 1
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_two_same_colour_buoys_are_two_detections_not_one_midpoint(backend):
+    img = _scene()
+    _disc(img, 160, 240, 18, _RED)
+    _disc(img, 480, 250, 18, _RED)
+    dets = _detect(img, _RED_SPEC, backend)
+    assert len(dets) == 2
+    us = sorted(d.u_center_px for d in dets)
+    assert abs(us[0] - 160.0) < 3.0 and abs(us[1] - 480.0) < 3.0
+    assert all(d.width_px < 50.0 for d in dets)  # each box wraps ONE buoy, not both
+    assert not any(abs(d.u_center_px - 320.0) < 100.0 for d in dets)  # nothing at the midpoint
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_two_buoy_camera_rays_point_at_each_buoy(backend):
+    """End to end: a ray per buoy, each along that buoy's true bearing (not between them)."""
+    img = _scene()
+    _disc(img, 160, 240, 18, _RED)
+    _disc(img, 480, 240, 18, _RED)
+    buf = PoseHistoryBuffer()
+    buf.push(TimedPose(1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0))
+    buf.push(TimedPose(2.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0))
+    proj = CameraProjector(CameraConfig(intrinsics=CameraIntrinsics(fx=560.0, fy=560.0)))
+    rays = [proj.project(d, buf) for d in _detect(img, _RED_SPEC, backend)]
+    assert len(rays) == 2 and all(r is not None for r in rays)
+    bearings = sorted(math.degrees(r.bearing_ned) for r in rays)
+    for got, u in zip(bearings, (160.0, 480.0)):
+        assert abs(got - math.degrees(math.atan((u - 320.0) / 560.0))) < 1.0
+    # symmetric about the optical axis, ~31.9 deg apart; nothing along the axis between them
+    assert abs(bearings[0] + bearings[1]) < 1.0 and bearings[1] - bearings[0] > 30.0
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_blob_below_min_area_is_ignored_and_big_one_kept(backend):
+    img = _scene()
+    _disc(img, 200, 200, 20, _RED)
+    img[400:403, 500:503] = _RED  # 3x3 speck, well under min_area_px
+    dets = _detect(img, _RED_SPEC, backend)
+    assert len(dets) == 1 and abs(dets[0].u_center_px - 200.0) < 3.0
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_gate_mode_does_not_mistake_two_round_buoys_for_a_gate(backend):
+    img = _scene()
+    _disc(img, 150, 240, 20, _ORANGE)
+    _disc(img, 480, 240, 20, _ORANGE)
+    dets = _detect(img, _GATE_SPEC, backend)
+    assert len(dets) == 2
+    assert all(d.u_left_px is None and d.u_right_px is None for d in dets)
+    assert all(d.confidence <= 0.30 for d in dets)
+    assert not any(abs(d.u_center_px - 315.0) < 80.0 for d in dets)  # no fake gate centre
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_gate_posts_pair_but_orange_buoy_between_them_stays_separate(backend):
+    img = _scene()
+    img[50:190, 90:104] = _ORANGE
+    img[50:190, 210:224] = _ORANGE
+    _disc(img, 157, 150, 14, _ORANGE)  # round buoy of the same colour in the gap
+    dets = sorted(_detect(img, _GATE_SPEC, backend), key=lambda d: -d.confidence)
+    gate, rest = dets[0], dets[1:]
+    assert gate.confidence > 0.5
+    assert abs(gate.u_left_px - 97.0) < 4.0 and abs(gate.u_right_px - 217.0) < 4.0
+    assert len(rest) == 1 and rest[0].confidence <= 0.30
+    assert abs(rest[0].u_center_px - 157.0) < 4.0
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_gate_frame_with_crossbar_still_splits_into_posts(backend):
+    img = _scene()
+    img[50:190, 90:104] = _ORANGE
+    img[50:190, 210:224] = _ORANGE
+    img[50:60, 90:224] = _ORANGE  # crossbar joins the posts into ONE connected blob
+    dets = _detect(img, _GATE_SPEC, backend)
+    assert len(dets) == 1
+    d = dets[0]
+    assert d.u_left_px is not None and d.u_right_px is not None and d.confidence > 0.5
+    assert abs(d.u_left_px - 97.0) < 4.0 and abs(d.u_right_px - 217.0) < 4.0
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_two_separate_gates_in_view_give_two_pairs(backend):
+    img = _scene(800, 480)
+    for x0 in (60, 180, 520, 700):
+        img[100:300, x0:x0 + 12] = _ORANGE
+    dets = _detect(img, _GATE_SPEC, backend)
+    full = [d for d in dets if d.confidence > 0.5]
+    assert len(full) == 2
+    centres = sorted(0.5 * (d.u_left_px + d.u_right_px) for d in full)
+    assert abs(centres[0] - 126.0) < 4.0 and abs(centres[1] - 612.0) < 4.0
+
+
+def test_thin_gap_inside_one_buoy_is_closed_into_one_detection():
+    """A 2 px dark band (rope / reflection) across one buoy must not make two detections."""
+    img = _scene()
+    _disc(img, 300, 240, 24, _RED)
+    img[238:240, 270:330] = _WATER
+    for backend in BACKENDS:
+        assert len(_detect(img, _RED_SPEC, backend)) == 1
+        h, w = img.shape[:2]
+        no_close = detect_hsv_targets_rgb8(
+            img.tobytes(), w, h, 1.0, [_RED_SPEC], 2, close_px=0, backend=backend
+        )
+        assert len(no_close) == 2  # the gap really splits the mask without closing
+
+
+@pytest.mark.skipif(not opencv_available(), reason="cv2 not importable in this Python env")
+def test_opencv_and_numpy_backends_agree():
+    rng = np.random.default_rng(3)
+    specs = [_GATE_SPEC, _RED_SPEC]
+    for trial in range(25):
+        img = _scene()
+        img[rng.random((480, 640)) < 0.01] = _RED  # speckle
+        for _ in range(int(rng.integers(1, 4))):
+            _disc(img, int(rng.integers(40, 600)), int(rng.integers(40, 440)), int(rng.integers(8, 30)), _RED)
+        for _ in range(int(rng.integers(0, 3))):
+            x0, y0 = int(rng.integers(20, 560)), int(rng.integers(20, 200))
+            img[y0:y0 + int(rng.integers(80, 240)), x0:x0 + int(rng.integers(6, 20))] = _ORANGE
+        args = (img.tobytes(), 640, 480, 1.0, specs)
+        a = detect_hsv_targets_rgb8(*args, backend="numpy")
+        b = detect_hsv_targets_rgb8(*args, backend="opencv")
+        key = lambda d: (d.class_id, round(d.u_center_px, 3), round(d.v_center_px, 3))
+        assert sorted(map(key, a)) == sorted(map(key, b)), trial
+        for da, db in zip(sorted(a, key=key), sorted(b, key=key)):
+            assert (da.width_px, da.height_px, da.u_left_px, da.u_right_px) == (
+                db.width_px, db.height_px, db.u_left_px, db.u_right_px)
+            assert abs(da.confidence - db.confidence) < 1e-9
+
+
+def test_yolo_boxes_map_class_names_clip_and_threshold():
+    from auv_perception.yolo import boxes_to_detections
+
+    names = {0: "gate", 1: "buoy", 2: "person"}
+    xyxy = [[100, 50, 300, 250], [-10, 400, 40, 520], [10, 10, 20, 20], [5, 5, 50, 50]]
+    dets = boxes_to_detections(
+        xyxy, [0.9, 0.8, 0.95, 0.2], [0, 1, 2, 1], names, {"gate": 1, "buoy": 2},
+        stamp=4.0, width=640, height=480, min_conf=0.35,
+    )
+    assert [d.class_id for d in dets] == [1, 2]  # person dropped, 0.2-conf buoy dropped
+    g, b = dets
+    assert (g.u_center_px, g.v_center_px, g.width_px, g.height_px) == (200.0, 150.0, 200.0, 200.0)
+    assert (b.u_center_px, b.width_px, b.height_px) == (20.0, 40.0, 80.0)  # clipped to image
+    assert g.u_left_px is None and g.image_width == 640 and g.stamp == 4.0
+    # unmapped model classes are dropped (the registry always lists what a model may publish)
+    assert boxes_to_detections(xyxy[:1], [0.9], [2], names, {"gate": 1}, 0.0, 640, 480) == []
+
+
+def test_yolo_image_msg_to_bgr_handles_rgb_bgr_and_row_padding():
+    from auv_perception.yolo import image_msg_to_bgr
+
+    rgb = np.zeros((2, 3, 3), np.uint8)
+    rgb[..., 0], rgb[..., 2] = 200, 7  # R=200, B=7
+    padded = np.zeros((2, 3 * 3 + 4), np.uint8)  # step 13 > 9
+    padded[:, :9] = rgb.reshape(2, 9)
+    bgr = image_msg_to_bgr(padded.tobytes(), 3, 2, 13, "rgb8")
+    assert bgr.shape == (2, 3, 3) and bgr[0, 0, 0] == 7 and bgr[0, 0, 2] == 200
+    same = image_msg_to_bgr(rgb.tobytes(), 3, 2, 9, "bgr8")
+    assert same[0, 0, 0] == 200
+    assert image_msg_to_bgr(rgb.tobytes(), 3, 2, 9, "mono8") is None
+    assert image_msg_to_bgr(rgb.tobytes()[:5], 3, 2, 9, "rgb8") is None

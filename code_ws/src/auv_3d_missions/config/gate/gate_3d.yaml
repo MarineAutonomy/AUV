@@ -13,7 +13,8 @@ gate_mission_3d:
     # Gate geometry (placeholder until the exact spec is set)
     gate_width_m: 1.50
     gate_width_tol_m: 0.35
-    gate_class_id: 1
+    camera_model: "gate"          # vehicle_data/models/registry.yaml entry the perception node must run
+    camera_class_name: "gate"     # that model's label for the gate; resolved to its class_id
 
     search_depth_m: 1.00
     search_heading_deg: 0.0

@@ -157,6 +157,28 @@ def sensor_ray_to_ned(
     return origin_w, dir_w
 
 
+def stamp_to_sec(stamp_msg, fallback: float) -> float:
+    """builtin_interfaces/Time -> seconds; `fallback` when the publisher left the stamp at 0."""
+    s = float(getattr(stamp_msg, "sec", 0)) + 1e-9 * float(getattr(stamp_msg, "nanosec", 0))
+    return s if s > 0.0 else fallback
+
+
+def timed_pose_from_odometry(msg, fallback_t: float) -> TimedPose:
+    """nav_msgs/Odometry (NED pose, as published by auv_navigation) -> TimedPose."""
+    q = msg.pose.pose.orientation
+    roll, pitch, yaw = euler_from_quat(float(q.x), float(q.y), float(q.z), float(q.w))
+    pos = msg.pose.pose.position
+    return TimedPose(
+        t=stamp_to_sec(msg.header.stamp, fallback_t),
+        x=float(pos.x),
+        y=float(pos.y),
+        z=float(pos.z),
+        roll=roll,
+        pitch=pitch,
+        yaw=yaw,
+    )
+
+
 class PoseHistoryBuffer:
     """Ring buffer of timestamped NED poses for sensor motion compensation."""
 

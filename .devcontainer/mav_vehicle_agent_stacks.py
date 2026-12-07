@@ -712,6 +712,382 @@ def nav_stop() -> Dict[str, Any]:
     return {"code": 0, "stopped": True, "via": "vehicle-agent"}
 
 
+# ── Perception (always-on like navigation; missions pick their own camera model) ──────────────
+PERCEPTION_DETECTORS = ("hsv", "yolo", "both", "none")
+PERCEPTION_PATTERN = "perception.launch.py|auv_perception/lib/auv_perception"
+PERCEPTION_NODES = (
+    "ping360_processor_node",
+    "frontscan_processor_node",
+    "vision_detector_node",
+    "yolo_detector_node",
+    "world_tracker_node",
+)
+PERCEPTION_LOG = "/tmp/mav_perception.log"
+YOLO_NODE = "/yolo_detector_node"
+_MODEL_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+
+
+def perception_status() -> Dict[str, Any]:
+    nodes = {n: process_running(f"auv_perception/lib/auv_perception/{n}") for n in PERCEPTION_NODES}
+    return {
+        "perceptionRunning": process_running(PERCEPTION_PATTERN),
+        "nodes": nodes,
+        "log": PERCEPTION_LOG,
+        "via": "vehicle-agent",
+    }
+
+
+def perception_start(body: Dict[str, Any]) -> Dict[str, Any]:
+    detector = str(body.get("cameraDetector") or "hsv").strip().lower()
+    model = str(body.get("cameraModel") or "").strip()
+    if detector not in PERCEPTION_DETECTORS:
+        raise ValueError(f"cameraDetector must be one of {PERCEPTION_DETECTORS}")
+    if model and not _MODEL_NAME_RE.match(model):
+        raise ValueError("cameraModel must be a registry name (lower case letters, digits, '_')")
+    if model and detector not in ("yolo", "both"):
+        raise ValueError("cameraModel needs cameraDetector yolo or both")
+    if process_running(PERCEPTION_PATTERN):
+        return {
+            "code": 0,
+            "skipped": True,
+            "stdout": "perception: already running (skipped start; stop it first to change the detector)\n",
+            "via": "vehicle-agent",
+        }
+    args = f"camera_detector:={detector}" + (f" camera_model:={model}" if model else "")
+    params_file = perception_params_path()
+    if os.path.isfile(params_file):
+        # The file the GUI edits, so saved geometry applies even if the package is not symlink-installed.
+        args += f" params_file:={params_file}"
+    start_detached(f"ros2 launch auv_perception perception.launch.py {args} > {PERCEPTION_LOG} 2>&1")
+    if not wait_running(PERCEPTION_PATTERN):
+        raise RuntimeError(f"perception did not start (see {PERCEPTION_LOG} in the container)")
+    return {"code": 0, "cameraDetector": detector, "cameraModel": model, "via": "vehicle-agent"}
+
+
+def perception_stop() -> Dict[str, Any]:
+    stop_pattern(PERCEPTION_PATTERN)
+    return {"code": 0, "stopped": True, "via": "vehicle-agent"}
+
+
+def perception_params_path() -> str:
+    return _path("code_ws", "src", "auv_perception", "config", "perception_default.yaml")
+
+
+# GUI key -> (node section in perception_default.yaml, parameter, kind, lo, hi)
+# kind: "f" float, "i" int, "sign" (-1 or 1). Values are body-frame metres / degrees / pixels.
+_GEOM_POS = (-10.0, 10.0)
+_GEOM_ANG = (-360.0, 360.0)
+PERCEPTION_GEOMETRY: Dict[str, Tuple[str, str, str, float, float]] = {
+    "ping360_dx": ("ping360_processor_node", "dx", "f", *_GEOM_POS),
+    "ping360_dy": ("ping360_processor_node", "dy", "f", *_GEOM_POS),
+    "ping360_dz": ("ping360_processor_node", "dz", "f", *_GEOM_POS),
+    "ping360_yaw_deg": ("ping360_processor_node", "yaw_deg", "f", *_GEOM_ANG),
+    "frontscan_dx": ("world_tracker_node", "frontscan_dx", "f", *_GEOM_POS),
+    "frontscan_dy": ("world_tracker_node", "frontscan_dy", "f", *_GEOM_POS),
+    "frontscan_dz": ("world_tracker_node", "frontscan_dz", "f", *_GEOM_POS),
+    "frontscan_yaw_deg": ("world_tracker_node", "frontscan_yaw_deg", "f", *_GEOM_ANG),
+    "camera_dx": ("world_tracker_node", "camera_dx", "f", *_GEOM_POS),
+    "camera_dy": ("world_tracker_node", "camera_dy", "f", *_GEOM_POS),
+    "camera_dz": ("world_tracker_node", "camera_dz", "f", *_GEOM_POS),
+    "camera_pitch_deg": ("world_tracker_node", "camera_pitch_deg", "f", *_GEOM_ANG),
+    "camera_yaw_deg": ("world_tracker_node", "camera_yaw_deg", "f", *_GEOM_ANG),
+}
+
+
+def _yaml_node_range(lines: List[str], node: str) -> Tuple[int, int]:
+    """Line range [start, end) of a top-level `node:` section."""
+    start = next((i for i, ln in enumerate(lines) if re.match(rf"^{re.escape(node)}:\s*(#.*)?$", ln)), -1)
+    if start < 0:
+        raise ValueError(f"section '{node}' not found in {perception_params_path()}")
+    end = len(lines)
+    for i in range(start + 1, len(lines)):
+        if lines[i].strip() and not lines[i].startswith((" ", "\t", "#")):
+            end = i
+            break
+    return start, end
+
+
+def _geom_line_index(lines: List[str], node: str, key: str) -> int:
+    a, b = _yaml_node_range(lines, node)
+    for i in range(a, b):
+        if re.match(rf"^\s+{re.escape(key)}:\s*[-+0-9.eE]+\s*(#.*)?$", lines[i]):
+            return i
+    raise ValueError(f"{node}.{key} not found as a plain number in {perception_params_path()}")
+
+
+def perception_geometry_get() -> Dict[str, Any]:
+    with open(perception_params_path(), "r", encoding="utf-8") as fh:
+        lines = fh.read().splitlines()
+    out: Dict[str, Any] = {"file": perception_params_path(), "via": "vehicle-agent"}
+    for gui_key, (node, key, kind, _lo, _hi) in PERCEPTION_GEOMETRY.items():
+        m = re.match(rf"^\s+{re.escape(key)}:\s*([-+0-9.eE]+)", lines[_geom_line_index(lines, node, key)])
+        raw = float(m.group(1)) if m else 0.0
+        out[gui_key] = int(round(raw)) if kind in ("i", "sign") else raw
+    return out
+
+
+def perception_geometry_set(body: Dict[str, Any]) -> Dict[str, Any]:
+    updates: Dict[str, Any] = {}
+    for gui_key, value in body.items():
+        if gui_key not in PERCEPTION_GEOMETRY:
+            raise ValueError(f"unknown geometry key '{gui_key}'")
+        _node, _key, kind, lo, hi = PERCEPTION_GEOMETRY[gui_key]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            raise ValueError(f"{gui_key} must be a finite number")
+        v = float(value)
+        if kind == "sign":
+            if v not in (-1.0, 1.0):
+                raise ValueError(f"{gui_key} must be -1 or 1")
+        elif not lo <= v <= hi:
+            raise ValueError(f"{gui_key} must be between {lo:g} and {hi:g}")
+        if kind == "i" and v != int(v):
+            raise ValueError(f"{gui_key} must be a whole number")
+        updates[gui_key] = int(v) if kind in ("i", "sign") else v
+    if not updates:
+        raise ValueError("no geometry values given")
+    path = perception_params_path()
+    with open(path, "r", encoding="utf-8") as fh:
+        text = fh.read()
+    lines = text.splitlines()
+    for gui_key, v in updates.items():
+        node, key, kind, _lo, _hi = PERCEPTION_GEOMETRY[gui_key]
+        i = _geom_line_index(lines, node, key)
+        m = re.match(rf"^(\s+{re.escape(key)}:\s*)([-+0-9.eE]+)(\s*(?:#.*)?)$", lines[i])
+        shown = str(v) if kind == "i" else repr(float(v))
+        lines[i] = f"{m.group(1)}{shown}{m.group(3)}"
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + ("\n" if text.endswith("\n") else ""))
+    os.replace(tmp, path)
+    return {
+        "code": 0,
+        "saved": sorted(updates),
+        "restartRequired": process_running(PERCEPTION_PATTERN),
+        "via": "vehicle-agent",
+    }
+
+
+# Camera intrinsics: one file per camera AND image size, vehicle_data/calibration/<camera>/<W>x<H>.yaml, holding
+# fx fy cx cy (the size is the file name). Same flat format and ranges as
+# auv_perception/camera_calibration.py, which perception reads at start-up.
+CALIBRATED_CAMERAS = ("frontcam", "bottomcam")
+CALIB_KEYS: Dict[str, Tuple[float, float]] = {
+    "fx": (1.0, 20000.0),
+    "fy": (1.0, 20000.0),
+    "cx": (0.0, 8192.0),
+    "cy": (0.0, 8192.0),
+}
+CALIB_SIZE_RANGE = (16, 8192)
+
+
+def camera_calibration_dir(cam: str) -> str:
+    if cam not in CALIBRATED_CAMERAS:
+        raise ValueError(f"unknown camera '{cam}'")
+    return _path("vehicle_data", "calibration", cam)
+
+
+def _check_calib_size(width: int, height: int) -> None:
+    lo, hi = CALIB_SIZE_RANGE
+    if not (lo <= width <= hi and lo <= height <= hi):
+        raise ValueError(f"image size must be {lo}..{hi} px, got {width}x{height}")
+
+
+def _calib_file(cam: str, width: int, height: int) -> str:
+    _check_calib_size(width, height)
+    return os.path.join(camera_calibration_dir(cam), f"{width}x{height}.yaml")
+
+
+def _read_calib_file(path: str, width: int, height: int) -> Dict[str, float]:
+    values: Dict[str, float] = {}
+    with open(path, "r", encoding="utf-8") as fh:
+        for lineno, raw in enumerate(fh, start=1):
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            if ":" not in line:
+                raise ValueError(f"{path}:{lineno}: expected 'key: value'")
+            key, value = (x.strip() for x in line.split(":", 1))
+            if key not in CALIB_KEYS:
+                raise ValueError(f"{path}:{lineno}: unknown key '{key}'")
+            v = float(value)
+            lo, hi = CALIB_KEYS[key]
+            if not math.isfinite(v) or not lo <= v <= hi:
+                raise ValueError(f"{path}:{lineno}: {key} must be between {lo:g} and {hi:g}")
+            values[key] = v
+    missing = [k for k in CALIB_KEYS if k not in values]
+    if missing:
+        raise ValueError(f"{path}: missing keys: {', '.join(missing)}")
+    return values
+
+
+def _calib_sizes(cam: str) -> List[Tuple[int, int]]:
+    d = camera_calibration_dir(cam)
+    out: List[Tuple[int, int]] = []
+    if os.path.isdir(d):
+        for name in sorted(os.listdir(d)):
+            m = re.match(r"^(\d+)x(\d+)\.yaml$", name)
+            if m:
+                w, h = int(m.group(1)), int(m.group(2))
+                if CALIB_SIZE_RANGE[0] <= w <= CALIB_SIZE_RANGE[1] and CALIB_SIZE_RANGE[0] <= h <= CALIB_SIZE_RANGE[1]:
+                    out.append((w, h))
+    return out
+
+
+def camera_calibration_get(cam: str, width: int, height: int) -> Dict[str, Any]:
+    """Intrinsics saved for this exact image size; otherwise the closest saved size (same aspect
+    ratio first) rescaled to it, flagged found=False so the GUI can say it is only an estimate."""
+    path = _calib_file(cam, width, height)
+    sizes = _calib_sizes(cam)
+    base: Dict[str, Any] = {
+        "code": 0,
+        "via": "vehicle-agent",
+        "width": width,
+        "height": height,
+        "savedSizes": [f"{w}x{h}" for w, h in sizes],
+    }
+    if os.path.isfile(path):
+        return {**base, "found": True, "file": path, **_read_calib_file(path, width, height)}
+    if not sizes:
+        return {**base, "found": False, "scaledFrom": None}
+    aspect = width / height
+    same = [k for k in sizes if abs(k[0] / k[1] - aspect) < 0.01]
+    ew, eh = min(same or sizes, key=lambda k: (abs(k[0] - width), abs(k[1] - height)))
+    v = _read_calib_file(_calib_file(cam, ew, eh), ew, eh)
+    sx, sy = width / ew, height / eh
+    return {
+        **base,
+        "found": False,
+        "scaledFrom": f"{ew}x{eh}",
+        "fx": v["fx"] * sx,
+        "fy": v["fy"] * sy,
+        "cx": v["cx"] * sx,
+        "cy": v["cy"] * sy,
+    }
+
+
+def camera_calibration_set(cam: str, width: int, height: int, body: Dict[str, Any]) -> Dict[str, Any]:
+    path = _calib_file(cam, width, height)
+    unknown = [k for k in body if k not in CALIB_KEYS]
+    if unknown:
+        raise ValueError(f"unknown calibration key '{unknown[0]}'")
+    missing = [k for k in CALIB_KEYS if k not in body]
+    if missing:
+        raise ValueError(f"missing calibration keys: {', '.join(missing)}")
+    values: Dict[str, float] = {}
+    for key, (lo, hi) in CALIB_KEYS.items():
+        raw = body[key]
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(float(raw)):
+            raise ValueError(f"{key} must be a finite number")
+        v = float(raw)
+        if not lo <= v <= hi:
+            raise ValueError(f"{key} must be between {lo:g} and {hi:g}")
+        values[key] = v
+    if values["cx"] > width or values["cy"] > height:
+        raise ValueError(f"principal point cx/cy must lie inside the {width}x{height} image")
+    used_by = (
+        "Used by perception (world_tracker_node), which picks the file for the live image size."
+        if cam == "frontcam"
+        else "No perception node reads this camera yet."
+    )
+    text = (
+        f"# {cam} intrinsics for a {width}x{height} image (the size comes from this file name).\n"
+        f"# Edit in the GUI: Sensors tab -> {cam.upper()} -> camera intrinsics -> SAVE CALIBRATION.\n"
+        f"# {used_by}\n"
+        f"fx: {values['fx']!r}\n"
+        f"fy: {values['fy']!r}\n"
+        f"cx: {values['cx']!r}\n"
+        f"cy: {values['cy']!r}\n"
+    )
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(tmp, path)
+    return {"code": 0, "saved": f"{width}x{height}", "file": path, "via": "vehicle-agent"}
+
+
+def perception_registry_path() -> str:
+    return os.environ.get("AUV_MODELS_REGISTRY") or _path("vehicle_data", "models", "registry.yaml")
+
+
+def _ros_cli(cmd: str, timeout_s: float = 8.0) -> Tuple[int, str]:
+    try:
+        r = subprocess.run(
+            ["bash", "-c", cmd],  # the agent env already has ROS sourced
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            env=os.environ.copy(),
+        )
+        return r.returncode, (r.stdout or "") + (r.stderr or "")
+    except subprocess.TimeoutExpired:
+        return 124, "timed out"
+
+
+def perception_models() -> Dict[str, Any]:
+    """Registry entries (names, classes, file present?) plus what the running YOLO node loaded."""
+    import sys
+
+    path = perception_registry_path()
+    out: Dict[str, Any] = {
+        "registryPath": path,
+        "registryError": "",
+        "models": [],
+        "detectorRunning": False,
+        "loaded": [],
+        "active": "",
+        "via": "vehicle-agent",
+    }
+    # Same validation as the nodes: use auv_perception's own registry parser from the source tree.
+    src = _path("code_ws", "src", "auv_perception")
+    if src not in sys.path:
+        sys.path.insert(0, src)
+    try:
+        from auv_perception.model_registry import load_registry
+
+        reg = load_registry(path)
+        out["models"] = [
+            {
+                "name": m.name,
+                "file": os.path.relpath(m.file, reg.models_dir),
+                "fileExists": os.path.isfile(m.file),
+                "classes": dict(m.classes),
+                "imgsz": m.imgsz,
+                "confThreshold": m.conf_threshold,
+                "notes": m.notes,
+            }
+            for m in sorted(reg.models.values(), key=lambda m: m.name)
+        ]
+    except Exception as e:  # missing/invalid registry: show the reason in the tab
+        out["registryError"] = str(e)
+
+    if process_running("yolo_detector_node"):
+        code, text = _ros_cli(f"ros2 param dump {YOLO_NODE}", 8.0)
+        if code == 0 and text.strip():
+            try:
+                import yaml
+
+                params = (yaml.safe_load(text) or {}).get(YOLO_NODE, {}).get("ros__parameters", {})
+                out["detectorRunning"] = True
+                out["loaded"] = [str(x) for x in (params.get("loaded_models") or [])]
+                out["active"] = str(params.get("active_model") or "")
+            except Exception as e:
+                out["detectorError"] = f"could not read {YOLO_NODE} parameters: {e}"
+    return out
+
+
+def perception_set_model(name: str) -> Dict[str, Any]:
+    name = (name or "").strip()
+    if name and not _MODEL_NAME_RE.match(name):
+        raise ValueError("model must be a registry name (lower case letters, digits, '_') or empty")
+    if not process_running("yolo_detector_node"):
+        raise RuntimeError("yolo_detector_node is not running (start perception with detector yolo or both)")
+    _code, text = _ros_cli(f"ros2 param set {YOLO_NODE} active_model '{name}'", 8.0)
+    if "Set parameter successful" not in text:
+        raise RuntimeError(text.strip() or "set active_model failed")
+    return {"code": 0, "active": name, "via": "vehicle-agent"}
+
+
 def vessel_yaml_path() -> str:
     path = resolve_vessel_yaml()
     if not path:
@@ -1424,6 +1800,18 @@ def handle_get(path: str) -> Optional[Tuple[int, Dict[str, Any]]]:
         return 200, nav_status()
     if path == "/nav/ekf-params":
         return 200, ekf_params_get()
+    if path == "/perception/status":
+        return 200, perception_status()
+    if path == "/perception/models":
+        return 200, perception_models()
+    if path == "/perception/geometry":
+        return 200, perception_geometry_get()
+    m_cal = re.match(r"^/sensors/calibration/(frontcam|bottomcam)/(\d+)x(\d+)$", path)
+    if m_cal:
+        try:
+            return 200, camera_calibration_get(m_cal.group(1), int(m_cal.group(2)), int(m_cal.group(3)))
+        except ValueError as e:
+            return 400, {"code": 1, "stderr": str(e), "via": "vehicle-agent"}
     if path == "/control2d/status":
         return 200, control_status(False)
     if path == "/control2d/pid":
@@ -1467,6 +1855,17 @@ def handle_post(path: str, body: Dict[str, Any]) -> Optional[Tuple[int, Dict[str
             return 200, nav_stop()
         if path == "/nav/ekf-params":
             return 200, ekf_params_set(body)
+        if path == "/perception/start":
+            return 200, perception_start(body)
+        if path == "/perception/stop":
+            return 200, perception_stop()
+        if path == "/perception/model":
+            return 200, perception_set_model(str(body.get("name") or ""))
+        if path == "/perception/geometry":
+            return 200, perception_geometry_set(body)
+        m_cal = re.match(r"^/sensors/calibration/(frontcam|bottomcam)/(\d+)x(\d+)$", path)
+        if m_cal:
+            return 200, camera_calibration_set(m_cal.group(1), int(m_cal.group(2)), int(m_cal.group(3)), body)
         if path == "/control2d/start":
             return 200, control_start(False)
         if path == "/control2d/stop":

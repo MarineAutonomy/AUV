@@ -30,9 +30,11 @@ except ImportError:
     Odometry = ParameterDescriptor = Float64MultiArray = None  # type: ignore[assignment,misc]
     Node = object  # type: ignore[assignment,misc]
 
+from . import spin_node
+from ..camera_calibration import load_intrinsics_dir
 from ..frontscan import make_range_ray
-from ..pose_sync import PoseHistoryBuffer, SensorExtrinsics, TimedPose, euler_from_quat
-from ..vision import CameraConfig, CameraIntrinsics, CameraProjector
+from ..pose_sync import PoseHistoryBuffer, SensorExtrinsics, timed_pose_from_odometry
+from ..vision import CameraConfig, CameraProjector
 from ..wire import (
     decode_detections_2d,
     decode_frontscan_features,
@@ -74,12 +76,9 @@ class WorldTrackerNode(Node):
         self.declare_parameter("camera_dz", 0.05, loose)
         self.declare_parameter("camera_pitch_deg", 0.0, loose)
         self.declare_parameter("camera_yaw_deg", 0.0, loose)
-        self.declare_parameter("camera_calib_width", 640, loose)
-        self.declare_parameter("camera_calib_height", 480, loose)
-        self.declare_parameter("camera_fx", 560.0, loose)
-        self.declare_parameter("camera_fy", 560.0, loose)
-        self.declare_parameter("camera_cx", 320.0, loose)
-        self.declare_parameter("camera_cy", 240.0, loose)
+        # Intrinsics belong to the camera and its image size: one <W>x<H>.yaml per resolution,
+        # saved from the Sensors tab. The entry for the live image size is used per detection.
+        self.declare_parameter("camera_calibration_dir", "", loose)
 
         p = lambda name: self.get_parameter(name).value
         c_ids = list(p("known_class_ids"))
@@ -95,6 +94,12 @@ class WorldTrackerNode(Node):
             dz=float(p("frontscan_dz")),
             yaw_deg=float(p("frontscan_yaw_deg")),
         )
+        self._intrinsics = load_intrinsics_dir(str(p("camera_calibration_dir")))
+        self._warned_sizes: set = set()
+        self.get_logger().info(
+            "camera intrinsics for image sizes: "
+            + ", ".join(f"{w}x{h}" for w, h in self._intrinsics.sizes())
+        )
         self._cam_proj = CameraProjector(
             CameraConfig(
                 extrinsics=SensorExtrinsics(
@@ -104,14 +109,7 @@ class WorldTrackerNode(Node):
                     pitch_deg=float(p("camera_pitch_deg")),
                     yaw_deg=float(p("camera_yaw_deg")),
                 ),
-                intrinsics=CameraIntrinsics(
-                    calib_width=int(p("camera_calib_width")),
-                    calib_height=int(p("camera_calib_height")),
-                    fx=float(p("camera_fx")),
-                    fy=float(p("camera_fy")),
-                    cx=float(p("camera_cx")),
-                    cy=float(p("camera_cy")),
-                ),
+                intrinsics=self._intrinsics,
             )
         )
         self._tracker = WorldObjectTracker(
@@ -147,21 +145,7 @@ class WorldTrackerNode(Node):
         return self.get_clock().now().nanoseconds * 1e-9
 
     def _on_odom(self, msg: Odometry) -> None:
-        sec = float(msg.header.stamp.sec) + 1e-9 * float(msg.header.stamp.nanosec)
-        t = sec if sec > 0.0 else self._now_sec()
-        q = msg.pose.pose.orientation
-        r, pt, y = euler_from_quat(float(q.x), float(q.y), float(q.z), float(q.w))
-        self._pose_buf.push(
-            TimedPose(
-                t=t,
-                x=float(msg.pose.pose.position.x),
-                y=float(msg.pose.pose.position.y),
-                z=float(msg.pose.pose.position.z),
-                roll=r,
-                pitch=pt,
-                yaw=y,
-            )
-        )
+        self._pose_buf.push(timed_pose_from_odometry(msg, self._now_sec()))
 
     def _on_sonar(self, msg: Float64MultiArray) -> None:
         stamp, clusters = decode_sonar_clusters(msg.data)
@@ -184,6 +168,13 @@ class WorldTrackerNode(Node):
     def _on_camera(self, msg: Float64MultiArray) -> None:
         rays = []
         for det in decode_detections_2d(msg.data):
+            size = (int(det.image_width), int(det.image_height))
+            if size not in self._warned_sizes and not self._intrinsics.has_exact(*size):
+                self._warned_sizes.add(size)
+                self.get_logger().warning(
+                    f"no saved camera intrinsics for {size[0]}x{size[1]}; rescaling the closest "
+                    "saved size. Save intrinsics for this size in the Sensors tab."
+                )
             ray = self._cam_proj.project(det, self._pose_buf)
             if ray is None:
                 continue
@@ -204,13 +195,7 @@ class WorldTrackerNode(Node):
 
 
 def main(args=None) -> None:
-    rclpy.init(args=args)
-    node = WorldTrackerNode()
-    try:
-        rclpy.spin(node)
-    finally:
-        node.destroy_node()
-        rclpy.shutdown()
+    spin_node(WorldTrackerNode, args)
 
 
 if __name__ == "__main__":

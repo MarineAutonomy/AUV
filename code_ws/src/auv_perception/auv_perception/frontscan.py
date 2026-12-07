@@ -1,7 +1,8 @@
 """Cerulean Omniscan 450 FS forward-scan sonar feature & clearance processor.
 
 Mission-agnostic: extracts closest obstacle range, strongest forward target range/SNR,
-emergency collision proximity, and arbitrary range-window clearance checks.
+emergency collision proximity, and the metric window the scan actually covered.
+Mount extrinsics are applied downstream (`make_range_ray`, owned by world_tracker_node).
 """
 
 from __future__ import annotations
@@ -35,7 +36,6 @@ class RangeRay:
 
 @dataclass
 class FrontScanConfig:
-    extrinsics: SensorExtrinsics = SensorExtrinsics()
     min_blank_m: float = 0.35  # ignore transducer ring-down
     max_valid_m: float = 10.0
     prominence_db: float = 9.0  # dB above noise floor to count as hard echo
@@ -43,7 +43,6 @@ class FrontScanConfig:
     emergency_stop_m: float = 0.40
     min_emergency_bins: int = 2  # require >=2 bins for dense profiles (>=60 bins)
     emergency_confirm_pings: int = 2  # debounce single-ping glitches
-    horizontal_half_beam_deg: float = 4.5  # narrow horizontal beam of Omniscan 450 FS
 
 
 @dataclass(frozen=True)
@@ -63,9 +62,6 @@ class FrontScanProcessor:
 
     def __init__(self, cfg: Optional[FrontScanConfig] = None) -> None:
         self.cfg = cfg or FrontScanConfig()
-        self._last_profile: List[Tuple[float, float]] = []
-        self._last_noise_db: float = 0.0
-        self._last_thresh_db: float = 0.0
         self._emergency_streak: int = 0
 
     def process_profile(
@@ -98,13 +94,12 @@ class FrontScanProcessor:
         # 35th percentile stays near true background even if a wide target fills >30% of scan.
         p35_idx = min(len(vals_sorted) - 1, max(0, int(0.35 * len(vals_sorted))))
         noise_db = vals_sorted[p35_idx]
-        abs_devs = sorted(abs(v - noise_db) for v in vals_sorted[: max(1, int(0.75 * len(vals_sorted)))])
+        lower = vals_sorted[: max(1, int(0.75 * len(vals_sorted)))]
+        abs_devs = sorted(abs(v - noise_db) for v in lower)
         mad_db = abs_devs[len(abs_devs) // 2]
-        thresh_db = noise_db + max(float(self.cfg.prominence_db), float(self.cfg.mad_prominence_k) * mad_db)
-
-        self._last_profile = samples
-        self._last_noise_db = noise_db
-        self._last_thresh_db = thresh_db
+        thresh_db = noise_db + max(
+            float(self.cfg.prominence_db), float(self.cfg.mad_prominence_k) * mad_db
+        )
 
         first_obs: Optional[float] = None
         best_r: Optional[float] = None
@@ -138,20 +133,6 @@ class FrontScanProcessor:
             scan_min_m=scan_min_m,
             scan_max_m=scan_max_m,
         )
-
-    def is_range_window_clear(self, min_m: float, max_m: float) -> bool:
-        """True if latest scan covered `[min_m, max_m]` and no echo exceeded threshold."""
-        if not self._last_profile:
-            return False
-        lo = max(self.cfg.min_blank_m, float(min_m))
-        hi = float(max_m)
-        if self._last_profile[0][0] > lo + 0.15 or self._last_profile[-1][0] < hi - 0.15:
-            return False
-        thresh_db = self._last_thresh_db
-        for r_m, db in self._last_profile:
-            if lo <= r_m <= hi and db >= thresh_db:
-                return False
-        return True
 
 
 def make_range_ray(

@@ -33,6 +33,7 @@ except ImportError:
 
 import math
 
+from auv_perception.model_select import select_camera_model
 from auv_perception.pose_sync import PoseHistoryBuffer, TimedPose, euler_from_quat
 from auv_perception.wire import decode_camera_rays, decode_range_ray, decode_sonar_clusters
 
@@ -55,10 +56,13 @@ class GateMission3dNode(Node):
         self.declare_parameter("status_topic", "/mission/status")
         self.declare_parameter("gate_estimate_topic", "/mission/gate_estimate")
 
+        # Camera model from vehicle_data/models/registry.yaml; the gate class id comes from that entry.
+        self.declare_parameter("camera_model", "")
+        self.declare_parameter("camera_class_name", "gate")
+
         # Gate geometry (update once the exact gate spec is known):
         self.declare_parameter("gate_width_m", 1.50, loose)
         self.declare_parameter("gate_width_tol_m", 0.35, loose)
-        self.declare_parameter("gate_class_id", 1, loose)
 
         self.declare_parameter("search_depth_m", 1.00, loose)
         self.declare_parameter("search_heading_deg", 0.0, loose)
@@ -76,13 +80,21 @@ class GateMission3dNode(Node):
         p = lambda name: self.get_parameter(name).value
         search_d = float(p("search_depth_m"))
 
+        # Refuses to start unless perception is running and has loaded this mission's model.
+        model = str(p("camera_model")).strip()
+        if not model:
+            raise RuntimeError("gate_mission_3d needs camera_model (a model name in vehicle_data/models/registry.yaml)")
+        choice = select_camera_model(self, model, str(p("camera_class_name")).strip())
+        if choice.class_id < 0:
+            raise RuntimeError("gate_mission_3d needs camera_class_name (the gate label in the model)")
+
         self._pose_buf = PoseHistoryBuffer(max_samples=2000, max_slop_s=0.35)
         self._assembler = GateAssembler(
             GateAssemblerConfig(
                 gate_width_m=float(p("gate_width_m")),
                 width_tol_m=float(p("gate_width_tol_m")),
                 nominal_depth_m=search_d,
-                gate_class_id=int(p("gate_class_id")),
+                gate_class_id=choice.class_id,
             )
         )
         self._mission = GateMissionCore(

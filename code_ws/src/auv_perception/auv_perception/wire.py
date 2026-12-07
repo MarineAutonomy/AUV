@@ -10,7 +10,7 @@ Topic schemas:
      [stamp, count, (n, e, d, radius_m, hits, mean_intensity, weight) * count]
   2. /perception/frontscan_features:
      [stamp, first_obs_m (-1 if None), peak_range_m (-1 if None), snr_db, noise_db,
-      emergency_blocked (0/1)]
+      emergency_blocked (0/1), scan_min_m, scan_max_m]
   3. /perception/camera_detections_2d:
      [stamp, img_w, img_h, count,
       (class_id, u_c, v_c, w_px, h_px, u_left (-1 if None), u_right (-1 if None), conf) * count]
@@ -23,7 +23,9 @@ Topic schemas:
        subtended_rad (-1 if None), confidence) * count]
   6. /perception/range_rays:
      [t, ox, oy, oz, dn, de, dd, first_obstacle_m (-1 if None),
-      strongest_range_m (-1 if None), snr_db, emergency_blocked (0/1)]
+      strongest_range_m (-1 if None), snr_db, emergency_blocked (0/1), scan_min_m, scan_max_m]
+
+Decoders accept the older payloads without the trailing scan window (defaults 0..10 m).
 """
 
 from __future__ import annotations
