@@ -3,6 +3,10 @@
   "version": "1.0.0",
   "description": "MAV-GUI desktop shell (Electron)",
   "homepage": "https://github.com/MarineAutonomy/AUV",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MarineAutonomy/AUV.git"
+  },
   "author": {
     "name": "Aatmaj Bhayani",
     "email": "aatmajbhayani9@gmail.com"
@@ -17,9 +21,9 @@
     "build:frontend": "npm run build --prefix ../frontend",
     "build:backend": "npm run build --prefix ../backend",
     "prepare:backend-prod": "npm prune --omit=dev --prefix ../backend",
-    "linux": "npm ci --prefix ../frontend && npm ci --prefix ../backend && npm run build:frontend && npm run build:backend && npm run prepare:backend-prod && electron-builder --linux && node scripts/write-linux-launcher.cjs && npm ci --prefix ../backend",
+    "linux": "npm ci --prefix ../frontend && npm ci --prefix ../backend && npm run build:frontend && npm run build:backend && npm run prepare:backend-prod && electron-builder --linux --publish never && node scripts/write-linux-launcher.cjs && npm ci --prefix ../backend",
     "appimage": "npm run linux",
-    "win": "npm ci --prefix ../frontend && npm ci --prefix ../backend && npm run build:frontend && npm run build:backend && npm run prepare:backend-prod && electron-builder --win && npm ci --prefix ../backend"
+    "win": "npm ci --prefix ../frontend && npm ci --prefix ../backend && npm run build:frontend && npm run build:backend && npm run prepare:backend-prod && electron-builder --win --publish never && npm ci --prefix ../backend"
   },
   "devDependencies": {
     "electron": "^43.1.0",
@@ -28,6 +32,7 @@
   "build": {
     "appId": "org.mav.gui",
     "productName": "MAV GUI",
+    "publish": null,
     "directories": {
       "output": "dist-electron"
     },
