@@ -11,6 +11,7 @@ type UpdateInfo = {
   releaseUrl?: string | null;
   message?: string;
   error?: string | null;
+  relaunching?: boolean;
 };
 
 type Props = {
@@ -49,7 +50,7 @@ function readPersistedDismiss(): string | null {
  */
 export function AppUpdateBanner({ apiFetch }: Props) {
   const [info, setInfo] = useState<UpdateInfo | null>(null);
-  const [busy, setBusy] = useState<"install" | null>(null);
+  const [busy, setBusy] = useState<"download" | "install" | null>(null);
   const [note, setNote] = useState<string>("");
   const dismissedRef = useRef<string | null>(readPersistedDismiss() || readDismissed());
 
@@ -94,19 +95,23 @@ export function AppUpdateBanner({ apiFetch }: Props) {
   }, [apiFetch, info?.availableVersion]);
 
   const install = useCallback(async () => {
-    setBusy("install");
-    setNote("");
+    setBusy("download");
+    setNote("Downloading update…");
     try {
       const r = await apiFetch("/api/app/update/install", { method: "POST" });
       const j = (await r.json().catch(() => null)) as UpdateInfo | null;
       if (!r.ok) {
         setNote(j?.error ?? `Install failed (${r.status})`);
+        setBusy(null);
         return;
       }
-      setNote(j?.message ?? "Installer opened. Finish it, then relaunch MAV GUI.");
+      setBusy("install");
+      setNote(j?.message ?? "Installing update and relaunching…");
+      // Backend schedules quit + relaunch; keep busy until the window closes.
+      if (j?.relaunching) return;
+      setBusy(null);
     } catch (e) {
       setNote(String(e));
-    } finally {
       setBusy(null);
     }
   }, [apiFetch]);
@@ -183,7 +188,7 @@ export function AppUpdateBanner({ apiFetch }: Props) {
         disabled={busy !== null}
         onClick={() => void install()}
       >
-        {busy === "install" ? "Downloading…" : "Install"}
+        {busy === "download" ? "Downloading…" : busy === "install" ? "Installing…" : "Install"}
       </Button>
     </Box>
   );

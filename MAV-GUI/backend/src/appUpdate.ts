@@ -115,6 +115,14 @@ function preferredAsset(assets: GhAsset[]): GhAsset | null {
   if (process.platform === "win32") {
     return names.find((a) => /^mav-gui-.*\.exe$/i.test(a.name)) ?? null;
   }
+  // Prefer matching the running package form so install can replace in place.
+  if (process.env.APPIMAGE) {
+    return (
+      names.find((a) => /^mav-gui-.*\.AppImage$/i.test(a.name)) ??
+      names.find((a) => /^mav-gui-.*\.deb$/i.test(a.name)) ??
+      null
+    );
+  }
   return (
     names.find((a) => /^mav-gui-.*\.deb$/i.test(a.name)) ??
     names.find((a) => /^mav-gui-.*\.AppImage$/i.test(a.name)) ??
@@ -277,39 +285,353 @@ function downloadFile(url: string, dest: string): Promise<void> {
   });
 }
 
-function openInstaller(filePath: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    let child;
-    if (process.platform === "win32") {
-      child = spawn("cmd", ["/c", "start", "", filePath], { detached: true, stdio: "ignore" });
-    } else if (process.platform === "darwin") {
-      child = spawn("open", [filePath], { detached: true, stdio: "ignore" });
-    } else {
-      child = spawn("xdg-open", [filePath], { detached: true, stdio: "ignore" });
+type UpdateKind = "deb" | "appimage" | "exe" | "unknown";
+
+function updateKindForAsset(assetName: string): UpdateKind {
+  if (/\.deb$/i.test(assetName)) return "deb";
+  if (/\.AppImage$/i.test(assetName)) return "appimage";
+  if (/\.exe$/i.test(assetName)) return "exe";
+  return "unknown";
+}
+
+function electronParentPid(): number {
+  const ppid = process.ppid;
+  return typeof ppid === "number" && Number.isFinite(ppid) && ppid > 1 ? ppid : process.pid;
+}
+
+function whichSync(cmd: string): string | null {
+  const pathEnv = process.env.PATH || "";
+  for (const dir of pathEnv.split(path.delimiter)) {
+    if (!dir) continue;
+    const candidate = path.join(dir, cmd);
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return candidate;
+    } catch {
+      // keep looking
     }
+  }
+  return null;
+}
+
+function writeLinuxUpdaterScript(): string {
+  const scriptPath = path.join(updatesDir(), "apply-update.sh");
+  const body = `#!/usr/bin/env bash
+set -euo pipefail
+PACKAGE="$1"
+OLD_PID="$2"
+MODE="$3"
+REPLACE_TARGET="\${4:-}"
+LOG_DIR="$(dirname "$PACKAGE")"
+LOG="$LOG_DIR/last-update.log"
+mkdir -p "$LOG_DIR"
+exec >>"$LOG" 2>&1
+echo "[$(date -Is)] apply-update mode=$MODE package=$PACKAGE old_pid=$OLD_PID"
+
+wait_for_exit() {
+  local pid="$1"
+  local i=0
+  while kill -0 "$pid" 2>/dev/null; do
+    i=$((i + 1))
+    if [ "$i" -gt 120 ]; then
+      echo "timed out waiting for pid $pid; continuing"
+      break
+    fi
+    sleep 0.5
+  done
+  sleep 1
+}
+
+wait_for_exit "$OLD_PID"
+
+launch_gui() {
+  if command -v gtk-launch >/dev/null 2>&1 && gtk-launch mav-gui >/dev/null 2>&1; then
+    return 0
+  fi
+  if command -v mav-gui >/dev/null 2>&1; then
+    nohup mav-gui >/dev/null 2>&1 &
+    return 0
+  fi
+  if [ -x /usr/bin/mav-gui ]; then
+    nohup /usr/bin/mav-gui >/dev/null 2>&1 &
+    return 0
+  fi
+  if [ -n "$REPLACE_TARGET" ] && [ -x "$REPLACE_TARGET" ]; then
+    nohup env APPIMAGE_EXTRACT_AND_RUN=1 "$REPLACE_TARGET" >/dev/null 2>&1 &
+    return 0
+  fi
+  echo "could not find mav-gui binary to relaunch"
+  return 1
+}
+
+elevate() {
+  if command -v pkexec >/dev/null 2>&1; then
+    pkexec "$@"
+  elif command -v sudo >/dev/null 2>&1; then
+    sudo -n "$@" 2>/dev/null || sudo "$@"
+  else
+    echo "no pkexec/sudo available for elevated install" >&2
+    return 127
+  fi
+}
+
+case "$MODE" in
+  deb)
+    elevate apt-get install -y "$PACKAGE"
+    launch_gui
+    ;;
+  appimage)
+    chmod +x "$PACKAGE"
+    if [ -n "$REPLACE_TARGET" ]; then
+      # Replace the running AppImage once the old process has exited.
+      mkdir -p "$(dirname "$REPLACE_TARGET")"
+      mv -f "$PACKAGE" "$REPLACE_TARGET"
+      chmod +x "$REPLACE_TARGET"
+      nohup env APPIMAGE_EXTRACT_AND_RUN=1 "$REPLACE_TARGET" >/dev/null 2>&1 &
+    else
+      DEST="$HOME/.local/bin/mav-gui.AppImage"
+      mkdir -p "$(dirname "$DEST")"
+      mv -f "$PACKAGE" "$DEST"
+      chmod +x "$DEST"
+      nohup env APPIMAGE_EXTRACT_AND_RUN=1 "$DEST" >/dev/null 2>&1 &
+    fi
+    ;;
+  *)
+    echo "unsupported mode: $MODE" >&2
+    exit 2
+    ;;
+esac
+
+echo "[$(date -Is)] update finished"
+`;
+  fs.mkdirSync(path.dirname(scriptPath), { recursive: true });
+  fs.writeFileSync(scriptPath, body, { mode: 0o755 });
+  try {
+    fs.chmodSync(scriptPath, 0o755);
+  } catch {
+    // best-effort
+  }
+  return scriptPath;
+}
+
+function writeWindowsUpdaterScript(): string {
+  const scriptPath = path.join(updatesDir(), "apply-update.cmd");
+  const body = `@echo off
+setlocal
+set PACKAGE=%~1
+set OLD_PID=%~2
+set LOG=%~dp1last-update.log
+echo [%DATE% %TIME%] apply-update package=%PACKAGE% old_pid=%OLD_PID%>>"%LOG%"
+:wait
+tasklist /FI "PID eq %OLD_PID%" 2>nul | find "%OLD_PID%" >nul
+if not errorlevel 1 (
+  timeout /t 1 /nobreak >nul
+  goto wait
+)
+timeout /t 1 /nobreak >nul
+start /wait "" "%PACKAGE%" /S
+if errorlevel 1 (
+  echo installer failed>>"%LOG%"
+  exit /b 1
+)
+set "APP=%LOCALAPPDATA%\\Programs\\MAV GUI\\MAV GUI.exe"
+if exist "%APP%" (
+  start "" "%APP%"
+) else (
+  echo could not find installed MAV GUI at %APP%>>"%LOG%"
+)
+echo [%DATE% %TIME%] update finished>>"%LOG%"
+`;
+  fs.mkdirSync(path.dirname(scriptPath), { recursive: true });
+  fs.writeFileSync(scriptPath, body, "utf8");
+  return scriptPath;
+}
+
+function spawnDetached(
+  command: string,
+  args: string[],
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {}
+): void {
+  const child = spawn(command, args, {
+    detached: true,
+    stdio: "ignore",
+    cwd: opts.cwd,
+    env: opts.env ?? process.env,
+  });
+  child.on("error", (err) => {
+    console.error("[app-update] updater spawn failed", err);
+  });
+  child.unref();
+}
+
+function runCommand(
+  command: string,
+  args: string[],
+  opts: { env?: NodeJS.ProcessEnv } = {}
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: opts.env ?? process.env,
+    });
+    const chunks: Buffer[] = [];
+    child.stdout?.on("data", (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+    child.stderr?.on("data", (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
     child.on("error", reject);
-    child.unref();
-    // xdg-open exits quickly; treat spawn success as enough.
-    setTimeout(() => resolve(), 300);
+    child.on("close", (code) => {
+      if (code === 0) {
+        resolve();
+        return;
+      }
+      const detail = Buffer.concat(chunks).toString("utf8").trim().slice(0, 400);
+      reject(new Error(`${command} exited ${code}${detail ? `: ${detail}` : ""}`));
+    });
   });
 }
 
+/** Install a .deb while the GUI is still open so the auth dialog can appear. */
+async function installDebPackage(debPath: string): Promise<void> {
+  const abs = path.resolve(debPath);
+  if (whichSync("pkexec")) {
+    await runCommand("pkexec", ["apt-get", "install", "-y", abs]);
+    return;
+  }
+  if (whichSync("sudo")) {
+    try {
+      await runCommand("sudo", ["-n", "apt-get", "install", "-y", abs]);
+      return;
+    } catch {
+      await runCommand("sudo", ["apt-get", "install", "-y", abs]);
+      return;
+    }
+  }
+  throw new Error("Need pkexec or sudo to install the .deb update");
+}
+
+function writeLinuxRelaunchScript(): string {
+  const scriptPath = path.join(updatesDir(), "relaunch.sh");
+  const logDir = updatesDir();
+  const body = `#!/usr/bin/env bash
+set -euo pipefail
+OLD_PID="$1"
+LOG_DIR=${JSON.stringify(logDir)}
+LOG="$LOG_DIR/last-update.log"
+mkdir -p "$LOG_DIR"
+exec >>"$LOG" 2>&1
+echo "[$(date -Is)] relaunch waiting for pid $OLD_PID"
+i=0
+while kill -0 "$OLD_PID" 2>/dev/null; do
+  i=$((i + 1))
+  if [ "$i" -gt 120 ]; then
+    break
+  fi
+  sleep 0.5
+done
+sleep 1
+if command -v gtk-launch >/dev/null 2>&1 && gtk-launch mav-gui >/dev/null 2>&1; then
+  exit 0
+fi
+if command -v mav-gui >/dev/null 2>&1; then
+  nohup mav-gui >/dev/null 2>&1 &
+  exit 0
+fi
+if [ -x /usr/bin/mav-gui ]; then
+  nohup /usr/bin/mav-gui >/dev/null 2>&1 &
+  exit 0
+fi
+echo "could not find mav-gui binary to relaunch"
+exit 1
+`;
+  fs.mkdirSync(path.dirname(scriptPath), { recursive: true });
+  fs.writeFileSync(scriptPath, body, { mode: 0o755 });
+  try {
+    fs.chmodSync(scriptPath, 0o755);
+  } catch {
+    // best-effort
+  }
+  return scriptPath;
+}
+
+function scheduleQuitCurrentApp(): void {
+  setTimeout(() => {
+    const parent = electronParentPid();
+    try {
+      if (parent !== process.pid) process.kill(parent, "SIGTERM");
+    } catch (e) {
+      console.error("[app-update] failed to signal Electron parent", e);
+    }
+    try {
+      process.exit(0);
+    } catch {
+      // ignore
+    }
+  }, 900);
+}
+
+/**
+ * Download the release asset, apply it after this process exits, then relaunch.
+ * Never opens the package with the desktop file association (e.g. Archive Manager).
+ */
 export async function installAppUpdate(): Promise<
-  AppUpdateInfo & { downloadedPath?: string; message?: string }
+  AppUpdateInfo & {
+    downloadedPath?: string;
+    message?: string;
+    relaunching?: boolean;
+  }
 > {
   const info = await getAppUpdateInfo();
   if (!info.updateAvailable || !info.assetUrl || !info.assetName || !info.availableVersion) {
     return { ...info, message: "No update available to install" };
   }
+  const kind = updateKindForAsset(info.assetName);
+  if (kind === "unknown") {
+    throw new Error(`Unsupported update package: ${info.assetName}`);
+  }
+  if (process.platform === "darwin") {
+    throw new Error("macOS packaged updates are not supported yet");
+  }
+
   const dest = path.join(updatesDir(), info.assetName);
   await downloadFile(info.assetUrl, dest);
-  await openInstaller(dest);
+
+  const oldPid = String(electronParentPid());
+
+  if (process.platform === "win32") {
+    if (kind !== "exe") throw new Error(`Expected .exe update on Windows, got ${info.assetName}`);
+    const script = writeWindowsUpdaterScript();
+    spawnDetached("cmd.exe", ["/c", script, dest, oldPid]);
+    scheduleQuitCurrentApp();
+    return {
+      ...info,
+      downloadedPath: dest,
+      relaunching: true,
+      message: "Installing update and relaunching MAV GUI…",
+    };
+  }
+
+  // Linux .deb: install now (auth dialog while GUI is up), then quit + relaunch.
+  if (kind === "deb") {
+    await installDebPackage(dest);
+    const relaunch = writeLinuxRelaunchScript();
+    spawnDetached("bash", [relaunch, oldPid]);
+    scheduleQuitCurrentApp();
+    return {
+      ...info,
+      downloadedPath: dest,
+      relaunching: true,
+      message: "Update installed — relaunching MAV GUI…",
+    };
+  }
+
+  // AppImage: replace on disk after this process exits, then relaunch.
+  const replaceTarget = (process.env.APPIMAGE || "").trim() || "";
+  const script = writeLinuxUpdaterScript();
+  spawnDetached("bash", [script, dest, oldPid, "appimage", replaceTarget]);
+  scheduleQuitCurrentApp();
   return {
     ...info,
     downloadedPath: dest,
-    message:
-      process.platform === "linux"
-        ? `Downloaded ${info.assetName}. Finish the OS installer (e.g. sudo apt install ./${info.assetName}), then relaunch MAV GUI.`
-        : `Downloaded ${info.assetName}. Finish the installer, then relaunch MAV GUI.`,
+    relaunching: true,
+    message: "Installing update and relaunching MAV GUI…",
   };
 }
