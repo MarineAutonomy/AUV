@@ -1135,7 +1135,7 @@ function OriginAxesOverlay({ ox, oy, cam }: { ox: number; oy: number; cam: Cam }
 
 type GridPlotProps = {
   points: PointNed[];
-  /** Plane the reference grid lies in (set from the ViewCube). */
+  /** Plane the reference grid lies in (always N-E / xy for this visualizer). */
   plane: Plane;
   missionPoints?: PointNed[];
   /** Circle manoeuvre outline (dashed) when a circle mission is running. */
@@ -1739,8 +1739,8 @@ const DEMO_MISSION_POINTS: PointNed[] = [
 ];
 
 /**
- * Grid plane that faces the camera most (CAD-style auto grid). Hysteresis keeps the current
- * plane until another one is clearly more face-on, so the grid doesn't flicker in iso views.
+ * ViewCube / flat-snap plane that faces the camera most. Used for cube highlighting only —
+ * the path grid stays locked to the N-E plane.
  */
 function pickFacingPlane(rot: Rot, current: Plane): Plane {
   const v = makeCam(rot).unproject(0, 0, 1);
@@ -1749,6 +1749,9 @@ function pickFacingPlane(rot: Rot, current: Plane): Plane {
   for (const p of ALL_PLANES) if (facing[p] > facing[best] + 0.12) best = p;
   return best;
 }
+
+/** Reference grid is always the horizontal N-E plane (D = 0). */
+const GRID_PLANE: Plane = "xy";
 
 type RecordedRun = { name: string; label: string };
 
@@ -1765,7 +1768,13 @@ export function PathVisualizationPanel({
   offlinePreview = false,
   xboxArmed = false,
 }: Props) {
-  const [plane, setPlane] = useState<Plane>("xy");
+  /** Which ViewCube face is "active" (camera-facing). */
+  const [viewPlane, setViewPlane] = useState<Plane>("xy");
+  /**
+   * Reference grid plane. Free orbit does not auto-switch this (avoids N-E ↔ E-D flicker);
+   * clicking a ViewCube face sets it to that plane.
+   */
+  const [gridPlane, setGridPlane] = useState<Plane>(GRID_PLANE);
   const [resetNonce, setResetNonce] = useState(0);
   const prevMissionStatusRef = useRef<StatusView | null>(null);
   /** Camera rotation shared by the ViewCube and the plot (starts flat N-E). */
@@ -1820,26 +1829,28 @@ export function PathVisualizationPanel({
     cancelRotAnim();
     rotRef.current = next;
     setRot(next);
-    // Grid follows the camera so a face-on view never shows an empty edge-on grid.
-    setPlane((cur) => pickFacingPlane(next, cur));
+    // Cube highlight follows the camera; grid stays on the last cube-selected plane.
+    setViewPlane((cur) => pickFacingPlane(next, cur));
   }
 
   /** Orbit drag released: magnetic snap to the nearest flat view (like CAD view cubes). */
   function onOrbitEnd() {
     const near = nearestFlatView(rotRef.current);
     if (!near || near.offset < 1e-6) return;
-    setPlane(near.plane);
+    setViewPlane(near.plane);
+    // Do not move the grid here — only an explicit ViewCube face click changes gridPlane.
     animateRotTo(near.target); // keeps the quarter-turn roll the user is in
   }
 
-  /** Roll the view 90° clockwise inside the screen plane (grid, triad and cube rotate together). */
+  /** Roll the view 90° clockwise inside the screen plane (triad and cube rotate together). */
   function rollView() {
     animateRotTo({ ...rotRef.current, roll: (rotRef.current.roll ?? 0) + 90 });
   }
 
   /** Toolbar: back to the default top-down N-E view, fitted and centred. */
   function resetView() {
-    setPlane("xy");
+    setViewPlane("xy");
+    setGridPlane(GRID_PLANE);
     animateRotTo(PLANE_SNAP.xy);
     setResetNonce((n) => n + 1);
   }
@@ -1865,7 +1876,8 @@ export function PathVisualizationPanel({
   }
 
   function snapToPlane(p: Plane) {
-    setPlane(p);
+    setViewPlane(p);
+    setGridPlane(p);
     animateRotTo(PLANE_SNAP[p]);
   }
 
@@ -2315,7 +2327,7 @@ export function PathVisualizationPanel({
         <Box sx={{ position: "relative", flex: 1, minHeight: 0, overflow: "hidden" }}>
           <NedGridPlot
             points={points}
-            plane={plane}
+            plane={gridPlane}
             missionPoints={missionPoints}
             missionCircle={missionCircle}
             headingYawRad={headingYawRad}
@@ -2324,7 +2336,7 @@ export function PathVisualizationPanel({
             rot={rot}
             onRotChange={setRotUser}
             onRotEnd={onOrbitEnd}
-            onResetView={() => animateRotTo(PLANE_SNAP[plane])}
+            onResetView={resetView}
             resetNonce={resetNonce}
           />
 
@@ -2338,7 +2350,7 @@ export function PathVisualizationPanel({
             onPointerDown={(e) => e.stopPropagation()}
           >
             <NedViewCube
-              plane={plane}
+              plane={viewPlane}
               rot={rot}
               onRotChange={setRotUser}
               onRotEnd={onOrbitEnd}

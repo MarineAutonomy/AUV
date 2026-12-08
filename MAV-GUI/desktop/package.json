@@ -1,6 +1,6 @@
 {
   "name": "mav-gui-desktop",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "MAV-GUI desktop shell (Electron)",
   "homepage": "https://github.com/MarineAutonomy/AUV",
   "repository": {
@@ -34,12 +34,18 @@
     "productName": "MAV GUI",
     "publish": null,
     "directories": {
+      "buildResources": "build",
       "output": "dist-electron"
     },
+    "icon": "build/icon.png",
     "files": [
       "main.cjs"
     ],
     "extraResources": [
+      {
+        "from": "build/icon.png",
+        "to": "icon.png"
+      },
       {
         "from": "../backend/dist",
         "to": "backend/dist"
@@ -73,6 +79,7 @@
         "AppImage",
         "deb"
       ],
+      "icon": "build/icons",
       "category": "Utility",
       "executableName": "mav-gui",
       "syncDesktopName": true,
@@ -92,6 +99,7 @@
       ]
     },
     "win": {
+      "icon": "build/icon.ico",
       "target": [
         {
           "target": "nsis",

@@ -142,10 +142,21 @@ function startBackend() {
   });
 }
 
+function appIconPath() {
+  const packaged = path.join(process.resourcesPath || "", "icon.png");
+  const dev = path.join(__dirname, "build", "icon.png");
+  const fs = require("fs");
+  if (app.isPackaged && fs.existsSync(packaged)) return packaged;
+  if (fs.existsSync(dev)) return dev;
+  return undefined;
+}
+
 function createWindow() {
+  const icon = appIconPath();
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 800,
+    ...(icon ? { icon } : {}),
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,

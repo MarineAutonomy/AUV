@@ -28,7 +28,7 @@ export function SafetyPanel({ apiFetch, appendLog, topics, onRefreshTopics }: Pr
     return ok;
   }, [availableTopics]);
   const missing = INPUT_CHIPS.filter((c) => !inputOk[c.id]).map((c) => c.label);
-  const startBlocker = missing.length > 0 ? `Waiting for: ${missing.join(", ")}.` : "";
+  const startBlocked = missing.length > 0;
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -146,8 +146,7 @@ export function SafetyPanel({ apiFetch, appendLog, topics, onRefreshTopics }: Pr
           variant="contained"
           color="success"
           size="small"
-          disabled={busy !== null || !!running || !!startBlocker}
-          title={startBlocker || undefined}
+          disabled={busy !== null || !!running || startBlocked}
           onClick={() => void startSafety()}
         >
           {busy === "start" ? "Starting…" : "Start"}
@@ -162,11 +161,6 @@ export function SafetyPanel({ apiFetch, appendLog, topics, onRefreshTopics }: Pr
           {busy === "stop" ? "Stopping…" : "Stop"}
         </Button>
       </Box>
-      {!!startBlocker && !running && (
-        <Typography variant="caption" color="text.secondary">
-          {startBlocker}
-        </Typography>
-      )}
     </Box>
   );
 }

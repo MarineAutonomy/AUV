@@ -104,14 +104,10 @@ export function PerceptionPanel({ apiFetch, appendLog, topics, onRefreshTopics }
     for (const c of INPUT_CHIPS) ok[c.id] = availableTopics.has(c.topic);
     return ok;
   }, [availableTopics]);
-  // Start needs live inputs and a YOLO model (camera front-end is always YOLO).
-  const missingInputs = INPUT_CHIPS.filter((c) => !inputOk[c.id]).map((c) => c.label);
-  const startBlocker =
-    missingInputs.length > 0
-      ? `Waiting for: ${missingInputs.join(", ")}.`
-      : !startModel
-        ? "Choose a YOLO model before starting."
-        : "";
+  // Start needs live inputs + a YOLO model. Missing inputs: disable Start only (chips show red).
+  const inputsReady = INPUT_CHIPS.every((c) => inputOk[c.id]);
+  const startBlocked = !inputsReady || !startModel;
+  const startHint = !startModel ? "Choose a YOLO model before starting." : "";
 
   // App passes a new callback every render; keep it in a ref so polling is set up once.
   const refreshTopicsRef = useRef(onRefreshTopics);
@@ -415,8 +411,8 @@ export function PerceptionPanel({ apiFetch, appendLog, topics, onRefreshTopics }
           <Button
             variant="contained"
             color="success"
-            disabled={busy !== null || running || !!startBlocker}
-            title={startBlocker || undefined}
+            disabled={busy !== null || running || startBlocked}
+            title={startHint || undefined}
             onClick={() => void startPerception()}
           >
             {busy === "start" ? "Starting…" : "Start"}
@@ -430,9 +426,9 @@ export function PerceptionPanel({ apiFetch, appendLog, topics, onRefreshTopics }
             {busy === "stop" ? "Stopping…" : "Stop"}
           </Button>
         </Box>
-        {!!startBlocker && !running && (
+        {!!startHint && inputsReady && !running && (
           <Typography variant="caption" color="text.secondary">
-            {startBlocker}
+            {startHint}
           </Typography>
         )}
       </Box>
