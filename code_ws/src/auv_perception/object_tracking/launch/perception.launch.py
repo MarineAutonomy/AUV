@@ -17,6 +17,8 @@ def _nodes(context):
         raise RuntimeError(f"camera_detector must be one of {CAMERA_DETECTORS}, got {detector!r}")
     if camera_model and detector not in ("yolo", "both"):
         raise RuntimeError("camera_model needs camera_detector:=yolo or both")
+    if detector in ("yolo", "both") and not camera_model:
+        raise RuntimeError("camera_model is required when camera_detector is yolo or both")
 
     def node(executable, extra=None):
         return Node(
@@ -31,8 +33,8 @@ def _nodes(context):
     if detector in ("hsv", "both"):
         nodes.append(node("vision_detector_node"))
     if detector in ("yolo", "both"):
-        # camera_model only sets the start-up model; missions can still switch it at run time
-        nodes.append(node("yolo_detector_node", {"active_model": camera_model} if camera_model else None))
+        # Missions may still switch active_model at run time; start always pins one.
+        nodes.append(node("yolo_detector_node", {"active_model": camera_model}))
     nodes.append(node("world_tracker_node"))
     return nodes
 
@@ -52,14 +54,14 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "camera_detector",
-                default_value="hsv",
-                description="Camera detector: hsv | yolo | both | none "
-                "(both publish to /perception/camera_detections_2d)",
+                default_value="yolo",
+                description="Camera detector: yolo (default / GUI). "
+                "hsv | both | none remain for CLI/lab only.",
             ),
             DeclareLaunchArgument(
                 "camera_model",
                 default_value="",
-                description="Registry model to start with; '' = none until a mission sets it",
+                description="Registry model name; required when camera_detector is yolo or both",
             ),
             OpaqueFunction(function=_nodes),
         ]

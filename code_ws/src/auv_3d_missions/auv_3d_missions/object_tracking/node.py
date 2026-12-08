@@ -3,7 +3,9 @@
 Subscribes:
   - navigation/odometry            (nav_msgs/msg/Odometry)
   - /perception/tracked_objects    (std_msgs/msg/Float64MultiArray from `auv_perception`)
-  - /perception/frontscan_features (std_msgs/msg/Float64MultiArray from `auv_perception`)
+
+Keep-out / hit inhibit is owned by `auv_safety` (`/guidance/safety_ok`); the PID
+controller ANDs it with this mission's `/guidance/xy_enable`.
 
 Publishes (to `auv_3d_pid_control`):
   - /guidance/pose_reference
@@ -30,7 +32,7 @@ except ImportError:
 
 from auv_perception.model_select import select_camera_model
 from auv_perception.pose_sync import TimedPose, euler_from_quat
-from auv_perception.wire import decode_frontscan_features, decode_tracked_objects
+from auv_perception.wire import decode_tracked_objects
 from auv_perception.world_tracker import TrackedObject
 
 from .mission_core import ObjectTrackMissionCore, ObjectTrackMissionParams
@@ -43,9 +45,6 @@ class ObjectTrackMission3dNode(Node):
 
         self.declare_parameter("odom_topic", "navigation/odometry")
         self.declare_parameter("tracked_objects_topic", "/perception/tracked_objects")
-        self.declare_parameter(
-            "frontscan_features_topic", "/perception/frontscan_features"
-        )
         self.declare_parameter("pose_reference_topic", "/guidance/pose_reference")
         self.declare_parameter("depth_reference_topic", "/guidance/depth_reference")
         self.declare_parameter("xy_enable_topic", "/guidance/xy_enable")
@@ -92,7 +91,6 @@ class ObjectTrackMission3dNode(Node):
 
         self._latest_pose: Optional[TimedPose] = None
         self._latest_tracks: List[TrackedObject] = []
-        self._emergency_blocked: bool = False
         self._last_timer_s: Optional[float] = None
 
         self._pose_pub = self.create_publisher(
@@ -108,9 +106,7 @@ class ObjectTrackMission3dNode(Node):
         self.create_subscription(
             Float64MultiArray, str(p("tracked_objects_topic")), self._on_tracks, 10
         )
-        self.create_subscription(
-            Float64MultiArray, str(p("frontscan_features_topic")), self._on_fs, 10
-        )
+        # Keep-out / hit inhibit is owned by auv_safety → /guidance/safety_ok (controller ANDs it).
         self.create_timer(0.05, self._on_timer)
 
     def _now_sec(self) -> float:
@@ -135,11 +131,6 @@ class ObjectTrackMission3dNode(Node):
         _, tracks = decode_tracked_objects(msg.data)
         self._latest_tracks = tracks
 
-    def _on_fs(self, msg: Float64MultiArray) -> None:
-        feat = decode_frontscan_features(msg.data)
-        if feat is not None:
-            self._emergency_blocked = feat.emergency_blocked
-
     def _on_timer(self) -> None:
         if self._latest_pose is None:
             return
@@ -157,9 +148,7 @@ class ObjectTrackMission3dNode(Node):
 
         p = self._latest_pose
         pose_now = TimedPose(max(p.t, now_s), p.x, p.y, p.z, p.roll, p.pitch, p.yaw)
-        step = self._mission.step(
-            pose_now, self._latest_tracks, dt, emergency_blocked=self._emergency_blocked
-        )
+        step = self._mission.step(pose_now, self._latest_tracks, dt)
 
         pose_msg = Float64MultiArray()
         pose_msg.data = list(step.pose_ref)

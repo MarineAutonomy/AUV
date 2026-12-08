@@ -7,10 +7,16 @@ Inputs:
   - /guidance/pose_reference   [x_d, y_d, z_d, phi, theta, psi] (pose mode: SK / dwell)
   - /guidance/reference        [u_d, v_d, psi_d]  (speed mode: LOS / ILOS, as 2D)
   - /guidance/xy_enable        Bool — arm XY (mission sets after depth gate)
+  - /guidance/safety_ok        Bool — always-on keep-out (auv_safety); ANDed with xy_enable
 
 Depth is regulated HERE (kp_z on z error) in every mode; missions publish z_d, not w_d.
 XY mode, same rule as the 2D controller: fresh pose_reference wins, else a fresh
 speed reference, else (depth control) hold XY where that mission started.
+Safety (auv_safety /guidance/safety_ok):
+  - Until the first message: fail-open (desk without safety still moves).
+  - After that: sticky last value (no timeout reopen if the node dies mid-inhibit).
+  - While blocked: latch current XY and pose-hold there so mission refs cannot walk
+    ahead (2D and 3D missions share this controller-side contract).
 """
 
 from __future__ import annotations
@@ -59,6 +65,7 @@ class ControllerPidNode(Node):
         self.declare_parameter("depth_reference_topic", "/guidance/depth_reference")
         self.declare_parameter("pose_reference_topic", "/guidance/pose_reference")
         self.declare_parameter("xy_enable_topic", "/guidance/xy_enable")
+        self.declare_parameter("safety_ok_topic", "/guidance/safety_ok")
         self.declare_parameter("reference_topic", "/guidance/reference")
         self.declare_parameter("thruster_topic", "/auv/thruster_cmd")
         self.declare_parameter("axis_cmd_topic", "/control/axis_cmd")
@@ -128,11 +135,15 @@ class ControllerPidNode(Node):
         self._speed_ref: tuple[float, float] = (0.0, 0.0)
         self._speed_psi = 0.0
         self._xy_enable = False
+        self._safety_ok = True  # fail-open until auv_safety publishes once
+        self._safety_seen = False
+        self._safety_hold_xy: Optional[tuple[float, float]] = None
         self._psi_hold: Optional[float] = None
         self._depth_t: Optional[Time] = None
         self._pose_t: Optional[Time] = None
         self._speed_t: Optional[Time] = None
         self._xy_enable_t: Optional[Time] = None
+        self._safety_ok_t: Optional[Time] = None
         self._depth_only_xy: Optional[tuple[float, float]] = None
         self._mode = "idle"
         self._last_t = self.get_clock().now()
@@ -162,6 +173,12 @@ class ControllerPidNode(Node):
             Bool,
             str(self.get_parameter("xy_enable_topic").value),
             self._on_xy_enable,
+            10,
+        )
+        self.create_subscription(
+            Bool,
+            str(self.get_parameter("safety_ok_topic").value),
+            self._on_safety_ok,
             10,
         )
         self.create_subscription(
@@ -263,14 +280,22 @@ class ControllerPidNode(Node):
         self._depth_t = self.get_clock().now()
 
     def _on_pose_ref(self, msg: Float64MultiArray) -> None:
-        if len(msg.data) < 6:
+        # 3D: [x, y, z, phi, theta, psi]. 2D leftover on same topic: [x, y, psi]
+        # — accept 3-vector so a mismatched stack still holds XY instead of going silent.
+        if len(msg.data) >= 6:
+            self._ref.x = float(msg.data[0])
+            self._ref.y = float(msg.data[1])
+            self._ref.z = float(msg.data[2])
+            self._ref.roll = float(msg.data[3])
+            self._ref.pitch = float(msg.data[4])
+            self._ref.yaw = float(msg.data[5])
+        elif len(msg.data) >= 3:
+            self._ref.x = float(msg.data[0])
+            self._ref.y = float(msg.data[1])
+            self._ref.yaw = float(msg.data[2])
+            # keep current depth/attitude refs (depth_reference still owns z)
+        else:
             return
-        self._ref.x = float(msg.data[0])
-        self._ref.y = float(msg.data[1])
-        self._ref.z = float(msg.data[2])
-        self._ref.roll = float(msg.data[3])
-        self._ref.pitch = float(msg.data[4])
-        self._ref.yaw = float(msg.data[5])
         self._pose_t = self.get_clock().now()
 
     def _on_speed_ref(self, msg: Float64MultiArray) -> None:
@@ -284,6 +309,11 @@ class ControllerPidNode(Node):
     def _on_xy_enable(self, msg: Bool) -> None:
         self._xy_enable = bool(msg.data)
         self._xy_enable_t = self.get_clock().now()
+
+    def _on_safety_ok(self, msg: Bool) -> None:
+        self._safety_ok = bool(msg.data)
+        self._safety_seen = True
+        self._safety_ok_t = self.get_clock().now()
 
     def _fresh(self, t: Optional[Time], now: Time, timeout: float) -> bool:
         return t is not None and (now - t).nanoseconds * 1e-9 <= timeout
@@ -348,6 +378,19 @@ class ControllerPidNode(Node):
             xy_en = self._xy_enable
         else:
             xy_en = bool(self.get_parameter("hold_xy").value)
+
+        # Always-on keep-out (auv_safety). Once seen, last value is sticky (no timeout
+        # reopen). While blocked: latch current XY and hold there so mission pose/speed
+        # refs cannot walk ahead and jump the vehicle when clearance returns.
+        if self._safety_seen and not self._safety_ok:
+            if self._safety_hold_xy is None:
+                self._safety_hold_xy = (self._state.x, self._state.y)
+            ref.x, ref.y = self._safety_hold_xy
+            speed_ref = None
+            xy_en = True
+            self._set_mode("safety-hold")
+        else:
+            self._safety_hold_xy = None
 
         u = self._ctrl.step(self._state, ref, dt, xy_enable=xy_en, speed_ref=speed_ref)
         axis = Float64MultiArray()

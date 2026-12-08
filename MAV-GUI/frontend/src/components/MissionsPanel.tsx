@@ -23,6 +23,8 @@ type Props = {
   appendLog: (s: string) => void;
   navRunning: boolean;
   controlRunning: boolean;
+  /** The other dimensionality's controller (2D vs 3D) — both must not publish thrusters. */
+  otherControlRunning?: boolean;
   navStatusView?: "checking" | "unknown" | "active" | "inactive";
   controlStatusView?: "checking" | "unknown" | "active" | "inactive";
   onRefreshControlStatus: () => Promise<void> | void;
@@ -267,6 +269,7 @@ export function MissionsPanel({
   appendLog,
   navRunning,
   controlRunning,
+  otherControlRunning = false,
   navStatusView = "inactive",
   controlStatusView = "inactive",
   onRefreshControlStatus,
@@ -276,6 +279,7 @@ export function MissionsPanel({
   mode = "2d",
 }: Props) {
   const is3d = mode === "3d";
+  const otherLabel = is3d ? "2D" : "3D";
   // Inputs of a mission started before this panel was (re)mounted, if it is still running.
   const restoredInputs = useRef<MissionInputsSnapshot | null | undefined>(undefined);
   if (restoredInputs.current === undefined) restoredInputs.current = readMissionInputs(mode);
@@ -775,6 +779,12 @@ export function MissionsPanel({
   }
 
   async function launchControl() {
+    if (otherControlRunning) {
+      appendLog(
+        `[missions] ${is3d ? "3D" : "2D"} controller blocked: ${otherLabel} controller is already running (stop it first)\n\n`
+      );
+      return;
+    }
     setBusy("control");
     try {
       const r = await apiFetch(is3d ? `/api/control3d/start` : `/api/control2d/start`, { method: "POST" });
@@ -915,6 +925,20 @@ export function MissionsPanel({
     }
   }
 
+  async function warnIfSafetyInactive() {
+    try {
+      const r = await apiFetch("/api/safety/status");
+      const j = (await r.json().catch(() => null)) as { safetyRunning?: boolean } | null;
+      if (!r.ok || !j?.safetyRunning) {
+        appendLog(
+          "[missions] warning: Safety is not running — keep-out / wall inhibit is off. Start Safety (FS450) before wet runs.\n\n"
+        );
+      }
+    } catch {
+      appendLog("[missions] warning: could not check Safety status\n\n");
+    }
+  }
+
   async function startPointTracking() {
     if (!requireMissionName()) return;
     if (navRunning !== true) {
@@ -925,6 +949,7 @@ export function MissionsPanel({
       appendLog("[missions] point-tracking blocked: controller is inactive\n\n");
       return;
     }
+    await warnIfSafetyInactive();
     const points = is3d ? parsedPoints3d : parsedPoints2d;
     if (!points || points.length < 2) {
       appendLog(`[missions] provide at least 2 valid NED points\n\n`);
@@ -1036,6 +1061,7 @@ export function MissionsPanel({
       appendLog("[missions] depth-control blocked: controller is inactive\n\n");
       return;
     }
+    await warnIfSafetyInactive();
     if (parsedHoverDepth == null) {
       appendLog("[missions] enter valid hover depth (m) and dive speed (0.02–0.60 m/s)\n\n");
       return;
@@ -1115,6 +1141,7 @@ export function MissionsPanel({
       appendLog("[missions] station-keeping blocked: controller is inactive\n\n");
       return;
     }
+    await warnIfSafetyInactive();
 
     if (!is3d) {
       if (!parsedStationPoint2d) {
@@ -1249,6 +1276,7 @@ export function MissionsPanel({
       appendLog("[missions] dwell blocked: controller is inactive\n\n");
       return;
     }
+    await warnIfSafetyInactive();
     if (!parsedDwell) {
       appendLog("[missions] enter valid dwell inputs (N, E, D, pitch, yaw, speed 0.02–0.60 m/s, initial hold s, cycles≥1)\n\n");
       return;
@@ -1333,6 +1361,7 @@ export function MissionsPanel({
       appendLog("[missions] circle blocked: controller is inactive\n\n");
       return;
     }
+    await warnIfSafetyInactive();
     if (!parsedCircle) {
       appendLog("[missions] enter valid circle inputs (N, E, radius ≥ 0.3, depth ≥ 0, laps ≥ 0, speed 0.02–0.60 m/s)\n\n");
       return;
@@ -1555,13 +1584,24 @@ export function MissionsPanel({
           </Button>
         </Box>
         <Box sx={{ display: "flex", gap: 1, alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" }}>
+          {otherControlRunning && !controlRunning && (
+            <Typography variant="caption" color="warning.main" sx={{ mr: "auto" }}>
+              Stop the {otherLabel} controller before starting {is3d ? "3D" : "2D"}.
+            </Typography>
+          )}
           <Button
             variant={controlRunning ? "contained" : "outlined"}
             color={controlRunning ? "success" : "primary"}
             disabled={
               busy === "control" ||
               busy === "control_stop" ||
-              controlStatusView === "checking"
+              controlStatusView === "checking" ||
+              (!controlRunning && otherControlRunning)
+            }
+            title={
+              otherControlRunning && !controlRunning
+                ? `${otherLabel} controller is running — stop it first`
+                : undefined
             }
             onClick={() => void launchControl()}
           >

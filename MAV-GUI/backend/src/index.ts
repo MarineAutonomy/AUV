@@ -56,6 +56,9 @@ import {
   vehicleAgentPerceptionStart,
   vehicleAgentPerceptionStatus,
   vehicleAgentPerceptionStop,
+  vehicleAgentSafetyStart,
+  vehicleAgentSafetyStatus,
+  vehicleAgentSafetyStop,
   vehicleAgentOneStatus,
   vehicleAgentRosbagDelete,
   vehicleAgentRosbagLabel,
@@ -3445,18 +3448,18 @@ app.post(
   })
 );
 
-// ── Perception (always-on stack like navigation; missions choose their camera model) ──
+// ── Perception (always-on YOLO + fusion; Start requires a registry model) ──
 // Agent-only: it owns the container-side process and ROS parameter access.
 const PERCEPTION_NEEDS_AGENT = {
   code: 1,
   stderr: "Vehicle agent not reachable. Perception is started through the vehicle agent; connect to the vehicle first.",
 };
 const PerceptionStartBody = z.object({
-  cameraDetector: z.enum(["hsv", "yolo", "both", "none"]).default("hsv"),
+  cameraDetector: z.enum(["yolo"]).default("yolo"),
   cameraModel: z
     .string()
-    .regex(/^([a-z][a-z0-9_]{0,31})?$/, "cameraModel must be a registry name")
-    .optional(),
+    .regex(/^[a-z][a-z0-9_]{0,31}$/, "cameraModel must be a registry name")
+    .min(1, "cameraModel is required"),
 });
 
 app.get(
@@ -3500,6 +3503,36 @@ app.post(
       .parse(req.body ?? {});
     const via = await vehicleAgentPerceptionSetModel(getTarget(req), name);
     if (!sendIfAgent(res, via)) res.status(503).json(PERCEPTION_NEEDS_AGENT);
+  })
+);
+
+// ── Safety (always-on keep-out; no YOLO model) ──
+const SAFETY_NEEDS_AGENT = {
+  code: 1,
+  stderr: "Vehicle agent not reachable. Safety is started through the vehicle agent; connect to the vehicle first.",
+};
+
+app.get(
+  "/api/safety/status",
+  asyncHandler(async (req, res) => {
+    const via = await vehicleAgentSafetyStatus(getTarget(req));
+    if (!sendIfAgent(res, via)) res.status(503).json({ ...SAFETY_NEEDS_AGENT, safetyRunning: false });
+  })
+);
+
+app.post(
+  "/api/safety/start",
+  asyncHandler(async (req, res) => {
+    const via = await vehicleAgentSafetyStart(getTarget(req));
+    if (!sendIfAgent(res, via)) res.status(503).json(SAFETY_NEEDS_AGENT);
+  })
+);
+
+app.post(
+  "/api/safety/stop",
+  asyncHandler(async (req, res) => {
+    const via = await vehicleAgentSafetyStop(getTarget(req));
+    if (!sendIfAgent(res, via)) res.status(503).json(SAFETY_NEEDS_AGENT);
   })
 );
 

@@ -1,0 +1,14 @@
+# Always-on keep-out / hit inhibit. Independent of object tracking / YOLO.
+safety_supervisor_node:
+  ros__parameters:
+    frontscan_topic: "/frontscan450/range"
+    safety_ok_topic: "/guidance/safety_ok"
+    status_topic: "/safety/status"
+    min_blank_m: 0.35
+    max_valid_m: 10.0
+    prominence_db: 9.0
+    emergency_stop_m: 0.40      # hard stop band (debounced)
+    emergency_confirm_pings: 2
+    min_clearance_m: 0.80       # soft keep-out: inhibit XY closer than this
+    publish_hz: 10.0
+    scan_timeout_s: 1.0         # no/lost FrontScan → safety_ok=false (fail closed)

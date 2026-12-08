@@ -1,8 +1,9 @@
 """ROS 2 node: YOLO (ultralytics / TensorRT on the Jetson GPU) camera detector.
 
-All models in the registry (`vehicle_data/models/registry.yaml`) are loaded at startup; exactly one is run
-at a time, the `active_model` parameter. Missions set it (see `model_select.py`); the node
-rejects unknown or failed models so a mission can never silently run the wrong network.
+Operational Perception Start always launches this node with a required registry model.
+All models in `vehicle_data/models/registry.yaml` are loaded at startup; exactly one runs
+at a time (`active_model`). Start pins it; missions may switch (see `model_select.py`).
+The node rejects unknown or failed models so a mission can never silently run the wrong network.
 
 Parameters (read-only, from the registry): `loaded_models`, `registry_file`.
 Subscribes:
@@ -10,7 +11,7 @@ Subscribes:
 Publishes:
   - /perception/camera_detections_2d (std_msgs/msg/Float64MultiArray via `wire.encode_detections_2d`)
 
-Same output as vision_detector_node (HSV), so one or both run (launch arg `camera_detector`).
+HSV (`vision_detector_node`) is CLI/lab only and shares this topic shape when launched manually.
 A missing registry or torch/ultralytics leaves the node idle and logs why instead of crashing
 the perception launch.
 """

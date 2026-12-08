@@ -59,13 +59,6 @@ type ModelsResponse = {
   detectorError?: string;
 };
 
-const DETECTORS: Array<{ id: string; label: string; hint: string }> = [
-  { id: "hsv", label: "HSV (colour)", hint: "Colour blobs; no model needed." },
-  { id: "yolo", label: "YOLO", hint: "Trained models from the registry, on the GPU." },
-  { id: "both", label: "HSV + YOLO", hint: "Both publish to /perception/camera_detections_2d." },
-  { id: "none", label: "None (sonar only)", hint: "No camera detections." },
-];
-
 /** Defaults mirror config/perception_default.yaml until Reload reads the vehicle's file. */
 const GEOMETRY_DEFAULTS: Record<string, string> = {
   ping360_dx: "0.25",
@@ -99,14 +92,11 @@ export function PerceptionPanel({ apiFetch, appendLog, topics, onRefreshTopics }
   const [models, setModels] = useState<ModelsResponse | null>(null);
   const [modelsError, setModelsError] = useState<string>("");
   const [busy, setBusy] = useState<string | null>(null);
-  const [detector, setDetector] = useState("hsv");
   const [startModel, setStartModel] = useState("");
   const [topicsRefreshing, setTopicsRefreshing] = useState(false);
   const [geom, setGeom] = useState<Record<string, string>>(GEOMETRY_DEFAULTS);
   const [geomBusy, setGeomBusy] = useState<"load" | "save" | null>(null);
   const modelsInFlight = useRef(false);
-
-  const usesYolo = detector === "yolo" || detector === "both";
 
   const availableTopics = useMemo(() => topicSet(topics), [topics]);
   const inputOk = useMemo(() => {
@@ -114,9 +104,14 @@ export function PerceptionPanel({ apiFetch, appendLog, topics, onRefreshTopics }
     for (const c of INPUT_CHIPS) ok[c.id] = availableTopics.has(c.topic);
     return ok;
   }, [availableTopics]);
-  // Start unlocks only when every input is live.
+  // Start needs live inputs and a YOLO model (camera front-end is always YOLO).
   const missingInputs = INPUT_CHIPS.filter((c) => !inputOk[c.id]).map((c) => c.label);
-  const startBlocker = missingInputs.length > 0 ? `Waiting for: ${missingInputs.join(", ")}.` : "";
+  const startBlocker =
+    missingInputs.length > 0
+      ? `Waiting for: ${missingInputs.join(", ")}.`
+      : !startModel
+        ? "Choose a YOLO model before starting."
+        : "";
 
   // App passes a new callback every render; keep it in a ref so polling is set up once.
   const refreshTopicsRef = useRef(onRefreshTopics);
@@ -266,15 +261,19 @@ export function PerceptionPanel({ apiFetch, appendLog, topics, onRefreshTopics }
   }
 
   async function startPerception() {
+    if (!startModel) {
+      appendLog("[perception] choose a YOLO model before starting\n\n");
+      return;
+    }
     setBusy("start");
     try {
       const res = await post("/api/perception/start", {
-        cameraDetector: detector,
-        ...(usesYolo && startModel ? { cameraModel: startModel } : {}),
+        cameraDetector: "yolo",
+        cameraModel: startModel,
       });
       if (!res.ok) appendLog(`[perception] start failed: ${res.detail}\n\n`);
       else if (res.skipped) appendLog(`[perception] ${res.detail.trim()}\n\n`);
-      else appendLog(`[perception] started (detector: ${detector}${usesYolo && startModel ? `, model: ${startModel}` : ""})\n\n`);
+      else appendLog(`[perception] started (yolo model: ${startModel})\n\n`);
     } catch (e) {
       appendLog(`[perception] error: ${String(e)}\n\n`);
     } finally {
@@ -321,18 +320,34 @@ export function PerceptionPanel({ apiFetch, appendLog, topics, onRefreshTopics }
   const registryModels = models?.models ?? [];
 
   return (
-    <Box sx={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0, overflow: "auto", p: 2, gap: 2 }}>
-      <Box sx={{ display: "flex", alignItems: "flex-start", gap: 1 }}>
-        <Alert severity="info" sx={{ flex: 1 }}>
-          Runs sonar and camera perception and publishes <code>/perception/tracked_objects</code>. Start it once, like
-          Navigation; each mission then selects its own camera model when it starts.
-        </Alert>
+    <Box
+      sx={{
+        border: "1px solid",
+        borderColor: "divider",
+        borderRadius: 1,
+        p: 1.5,
+        display: "flex",
+        flexDirection: "column",
+        flex: 1,
+        minHeight: 0,
+        gap: 1.5,
+      }}
+    >
+      <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+        <Typography variant="subtitle2" sx={{ fontWeight: 700, flex: 1 }}>
+          OBJECT TRACKING
+        </Typography>
         <Chip
-          label={status == null ? "Perception: unknown" : running ? "Perception: running" : "Perception: stopped"}
+          label={
+            status == null
+              ? "Object tracking: unknown"
+              : running
+                ? "Object tracking: running"
+                : "Object tracking: stopped"
+          }
           color={status == null ? "warning" : running ? "success" : "default"}
           size="small"
           variant="outlined"
-          sx={{ mt: 0.5, flexShrink: 0 }}
         />
       </Box>
 
@@ -377,32 +392,19 @@ export function PerceptionPanel({ apiFetch, appendLog, topics, onRefreshTopics }
         }}
       >
         <Box sx={{ display: "flex", gap: 1.5, flexWrap: "wrap", alignItems: "center" }}>
-          <FormControl size="small" sx={{ minWidth: 200 }} disabled={running}>
-            <InputLabel id="perc-detector-label">Camera detector</InputLabel>
-            <Select
-              labelId="perc-detector-label"
-              label="Camera detector"
-              value={detector}
-              onChange={(e) => setDetector(String(e.target.value))}
-            >
-              {DETECTORS.map((d) => (
-                <MenuItem key={d.id} value={d.id}>
-                  {d.label}
-                </MenuItem>
-              ))}
-            </Select>
-          </FormControl>
-          <FormControl size="small" sx={{ minWidth: 200 }} disabled={running || !usesYolo}>
-            <InputLabel id="perc-model-label">Start-up model (optional)</InputLabel>
+          <FormControl size="small" sx={{ minWidth: 220 }} disabled={running}>
+            <InputLabel id="perc-model-label">YOLO model</InputLabel>
             <Select
               labelId="perc-model-label"
-              label="Start-up model (optional)"
-              value={usesYolo ? startModel : ""}
+              label="YOLO model"
+              value={startModel}
               onChange={(e) => setStartModel(String(e.target.value))}
             >
-              <MenuItem value="">
-                <em>None (mission sets it)</em>
-              </MenuItem>
+              {!startModel && (
+                <MenuItem value="" disabled>
+                  <em>{registryModels.length === 0 ? "No models in registry" : "Select model…"}</em>
+                </MenuItem>
+              )}
               {registryModels.map((m) => (
                 <MenuItem key={m.name} value={m.name}>
                   {m.name}
@@ -414,6 +416,7 @@ export function PerceptionPanel({ apiFetch, appendLog, topics, onRefreshTopics }
             variant="contained"
             color="success"
             disabled={busy !== null || running || !!startBlocker}
+            title={startBlocker || undefined}
             onClick={() => void startPerception()}
           >
             {busy === "start" ? "Starting…" : "Start"}
@@ -427,6 +430,11 @@ export function PerceptionPanel({ apiFetch, appendLog, topics, onRefreshTopics }
             {busy === "stop" ? "Stopping…" : "Stop"}
           </Button>
         </Box>
+        {!!startBlocker && !running && (
+          <Typography variant="caption" color="text.secondary">
+            {startBlocker}
+          </Typography>
+        )}
       </Box>
 
       <Box
@@ -525,7 +533,7 @@ export function PerceptionPanel({ apiFetch, appendLog, topics, onRefreshTopics }
         )}
         <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <Typography variant="caption" color="text.secondary">
-            “Use” is for bench testing. A mission sets its own model when it starts and overrides this.
+            Start pins a model. “Use” switches it while running; a mission may also switch via camera_model.
           </Typography>
           <Button
             size="small"

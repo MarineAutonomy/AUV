@@ -388,6 +388,12 @@ def control_start(is3d: bool) -> Dict[str, Any]:
             "stdout": f"control{'3d' if is3d else '2d'}: already running (skipped start)\n",
             "via": "vehicle-agent",
         }
+    other = not is3d
+    if process_running(control_pattern(other)):
+        raise ValueError(
+            f"control{'3d' if is3d else '2d'} blocked: "
+            f"control{'2d' if is3d else '3d'} is already running (stop it first — both publish /auv/thruster_cmd)"
+        )
     pkg = "auv_3d_pid_control" if is3d else "auv_2d_control"
     launch = "pid_control.launch.py" if is3d else "control_2d.launch.py"
     # Launch with source-tree YAML so GUI PID saves apply without colcon install sync.
@@ -712,8 +718,9 @@ def nav_stop() -> Dict[str, Any]:
     return {"code": 0, "stopped": True, "via": "vehicle-agent"}
 
 
-# ── Perception (always-on like navigation; missions pick their own camera model) ──────────────
-PERCEPTION_DETECTORS = ("hsv", "yolo", "both", "none")
+# ── Perception (always-on YOLO camera + sonar/frontscan fusion; Start requires a registry model) ─
+# HTTP Start only accepts yolo. CLI may still use camera_detector:=hsv|both|none for lab.
+PERCEPTION_API_DETECTORS = ("yolo",)
 PERCEPTION_PATTERN = "perception.launch.py|auv_perception/lib/auv_perception"
 PERCEPTION_NODES = (
     "ping360_processor_node",
@@ -738,22 +745,25 @@ def perception_status() -> Dict[str, Any]:
 
 
 def perception_start(body: Dict[str, Any]) -> Dict[str, Any]:
-    detector = str(body.get("cameraDetector") or "hsv").strip().lower()
+    detector = str(body.get("cameraDetector") or "yolo").strip().lower()
     model = str(body.get("cameraModel") or "").strip()
-    if detector not in PERCEPTION_DETECTORS:
-        raise ValueError(f"cameraDetector must be one of {PERCEPTION_DETECTORS}")
-    if model and not _MODEL_NAME_RE.match(model):
+    if detector not in PERCEPTION_API_DETECTORS:
+        raise ValueError(
+            f"cameraDetector must be one of {PERCEPTION_API_DETECTORS} "
+            "(HSV/both/none are CLI-only; use ros2 launch for lab)"
+        )
+    if not model:
+        raise ValueError("cameraModel is required (a name from vehicle_data/models/registry.yaml)")
+    if not _MODEL_NAME_RE.match(model):
         raise ValueError("cameraModel must be a registry name (lower case letters, digits, '_')")
-    if model and detector not in ("yolo", "both"):
-        raise ValueError("cameraModel needs cameraDetector yolo or both")
     if process_running(PERCEPTION_PATTERN):
         return {
             "code": 0,
             "skipped": True,
-            "stdout": "perception: already running (skipped start; stop it first to change the detector)\n",
+            "stdout": "perception: already running (skipped start; stop it first to change the model)\n",
             "via": "vehicle-agent",
         }
-    args = f"camera_detector:={detector}" + (f" camera_model:={model}" if model else "")
+    args = f"camera_detector:={detector} camera_model:={model}"
     params_file = perception_params_path()
     if os.path.isfile(params_file):
         # The file the GUI edits, so saved geometry applies even if the package is not symlink-installed.
@@ -769,8 +779,54 @@ def perception_stop() -> Dict[str, Any]:
     return {"code": 0, "stopped": True, "via": "vehicle-agent"}
 
 
+# ── Safety (always-on keep-out; independent of YOLO / object tracking) ───────────────────────
+SAFETY_PATTERN = "safety.launch.py|auv_safety/lib/auv_safety"
+SAFETY_LOG = "/tmp/mav_safety.log"
+
+
+def safety_params_path() -> str:
+    return _path(
+        "code_ws", "src", "auv_perception", "safety", "config", "safety_default.yaml"
+    )
+
+
+def safety_status() -> Dict[str, Any]:
+    return {
+        "safetyRunning": process_running(SAFETY_PATTERN),
+        "log": SAFETY_LOG,
+        "via": "vehicle-agent",
+    }
+
+
+def safety_start() -> Dict[str, Any]:
+    if process_running(SAFETY_PATTERN):
+        return {
+            "code": 0,
+            "skipped": True,
+            "stdout": "safety: already running\n",
+            "via": "vehicle-agent",
+        }
+    args = ""
+    params_file = safety_params_path()
+    if os.path.isfile(params_file):
+        args = f"params_file:={params_file}"
+    start_detached(
+        f"ros2 launch auv_safety safety.launch.py {args} > {SAFETY_LOG} 2>&1".strip()
+    )
+    if not wait_running(SAFETY_PATTERN):
+        raise RuntimeError(f"safety did not start (see {SAFETY_LOG} in the container)")
+    return {"code": 0, "via": "vehicle-agent"}
+
+
+def safety_stop() -> Dict[str, Any]:
+    stop_pattern(SAFETY_PATTERN)
+    return {"code": 0, "stopped": True, "via": "vehicle-agent"}
+
+
 def perception_params_path() -> str:
-    return _path("code_ws", "src", "auv_perception", "config", "perception_default.yaml")
+    return _path(
+        "code_ws", "src", "auv_perception", "object_tracking", "config", "perception_default.yaml"
+    )
 
 
 # GUI key -> (node section in perception_default.yaml, parameter, kind, lo, hi)
@@ -1039,7 +1095,7 @@ def perception_models() -> Dict[str, Any]:
         "via": "vehicle-agent",
     }
     # Same validation as the nodes: use auv_perception's own registry parser from the source tree.
-    src = _path("code_ws", "src", "auv_perception")
+    src = _path("code_ws", "src", "auv_perception", "object_tracking")
     if src not in sys.path:
         sys.path.insert(0, src)
     try:
@@ -1806,6 +1862,8 @@ def handle_get(path: str) -> Optional[Tuple[int, Dict[str, Any]]]:
         return 200, perception_models()
     if path == "/perception/geometry":
         return 200, perception_geometry_get()
+    if path == "/safety/status":
+        return 200, safety_status()
     m_cal = re.match(r"^/sensors/calibration/(frontcam|bottomcam)/(\d+)x(\d+)$", path)
     if m_cal:
         try:
@@ -1863,6 +1921,10 @@ def handle_post(path: str, body: Dict[str, Any]) -> Optional[Tuple[int, Dict[str
             return 200, perception_set_model(str(body.get("name") or ""))
         if path == "/perception/geometry":
             return 200, perception_geometry_set(body)
+        if path == "/safety/start":
+            return 200, safety_start()
+        if path == "/safety/stop":
+            return 200, safety_stop()
         m_cal = re.match(r"^/sensors/calibration/(frontcam|bottomcam)/(\d+)x(\d+)$", path)
         if m_cal:
             return 200, camera_calibration_set(m_cal.group(1), int(m_cal.group(2)), int(m_cal.group(3)), body)

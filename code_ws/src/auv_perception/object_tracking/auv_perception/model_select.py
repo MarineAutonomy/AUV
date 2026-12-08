@@ -1,10 +1,11 @@
-"""Mission side of the model registry: ask the always-running perception node for a camera model.
+"""Mission side of the model registry: ask the always-running YOLO perception node for a model.
 
-A mission that consumes camera detections (gate, object tracking) declares `camera_model` and
-`camera_class_name`. At startup it:
-  1. reads the registry path from the perception node (single source of truth),
+Perception Start (GUI/agent) already pins a YOLO registry model. A mission that consumes
+camera detections (gate, object tracking) declares `camera_model` and `camera_class_name`
+and may switch the active model. At startup it:
+  1. reads the registry path from the YOLO node (single source of truth),
   2. checks the model is registered and loaded there, and resolves the class to a class_id,
-  3. sets the perception node's `active_model` and reads it back.
+  3. sets the YOLO node's `active_model` and reads it back.
 Any failure raises RuntimeError, so the mission refuses to start instead of running blind.
 """
 
@@ -31,7 +32,8 @@ def _call(node: Any, client: Any, request: Any, timeout_s: float, what: str) -> 
     if not client.wait_for_service(timeout_sec=timeout_s):
         raise RuntimeError(
             f"{what}: {DETECTOR_NODE} is not running. Start perception first, e.g. "
-            f"`ros2 launch auv_perception perception.launch.py camera_detector:=yolo`"
+            f"`ros2 launch auv_perception perception.launch.py "
+            f"camera_detector:=yolo camera_model:=<registry_name>`"
         )
     future = client.call_async(request)
     rclpy.spin_until_future_complete(node, future, timeout_sec=timeout_s)

@@ -33,6 +33,7 @@ frontscan_processor_node:
     emergency_stop_m: 0.40
     emergency_confirm_pings: 2
 
+# Lab/CLI only (`camera_detector:=hsv|both`). Operational Start (GUI/agent) uses YOLO + registry.
 vision_detector_node:
   ros__parameters:
     image_topic: "/front/image_raw"
@@ -42,7 +43,7 @@ vision_detector_node:
     backend: "auto"     # opencv when cv2 imports (vehicle), else numpy; same detections
     morph_close_px: 3   # re-join one object cut by a thin rope/reflection (downsampled px)
     morph_open_px: 0    # >0 removes specks but also erases thin frame posts
-    # Vehicle target classes (edit here, not in the node). 1 = framed two-post target, 2 = single blob
+    # HSV colour classes for CLI experiments (not the GUI Start path).
     class_ids: [1, 2]
     hue_min_deg: [14.0, 345.0]
     hue_max_deg: [36.0, 10.0]
@@ -51,12 +52,12 @@ vision_detector_node:
     min_area_px: [180, 120]
     pair_posts_mode: [true, false]
 
-yolo_detector_node:  # launched only with camera_detector:=yolo (or both)
+yolo_detector_node:  # default / GUI Start: camera_detector:=yolo + required camera_model
   ros__parameters:
     image_topic: "/front/image_raw"
     detections_topic: "/perception/camera_detections_2d"
     enabled: true
-    # Every model in the registry is loaded at startup; a mission picks one (camera_model).
+    # Every model in the registry is loaded at startup; Start pins one; missions may switch.
     # Engines are built on the Jetson: `auv_models export <name>` (see vehicle_data/models/registry.example.yaml).
     registry_file: "/workspaces/mavlab/vehicle_data/models/registry.yaml"
     device: "0"         # CUDA GPU; "cpu" for desk tests

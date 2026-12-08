@@ -407,7 +407,7 @@ export async function vehicleAgentPerceptionStatus(t: TargetLike) {
 
 export async function vehicleAgentPerceptionStart(
   t: TargetLike,
-  body: { cameraDetector: string; cameraModel?: string }
+  body: { cameraDetector: string; cameraModel: string }
 ) {
   return agentJson(
     t,
@@ -419,6 +419,18 @@ export async function vehicleAgentPerceptionStart(
 
 export async function vehicleAgentPerceptionStop(t: TargetLike) {
   return agentJson(t, "/perception/stop", { method: "POST" }, STACK_START_TIMEOUT_MS);
+}
+
+export async function vehicleAgentSafetyStatus(t: TargetLike) {
+  return agentJson(t, "/safety/status", undefined, STACK_STATUS_TIMEOUT_MS);
+}
+
+export async function vehicleAgentSafetyStart(t: TargetLike) {
+  return agentJson(t, "/safety/start", { method: "POST" }, STACK_START_TIMEOUT_MS);
+}
+
+export async function vehicleAgentSafetyStop(t: TargetLike) {
+  return agentJson(t, "/safety/stop", { method: "POST" }, STACK_START_TIMEOUT_MS);
 }
 
 /** Registry list + what the running YOLO node loaded (queries ROS params, so allow a few seconds). */

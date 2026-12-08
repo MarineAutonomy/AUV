@@ -9,7 +9,7 @@ import rclpy
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
-from std_msgs.msg import Float64MultiArray
+from std_msgs.msg import Bool, Float64MultiArray
 
 
 def wrap_to_pi(angle: float) -> float:
@@ -46,6 +46,7 @@ class HeadingSpeedController(Node):
         self.declare_parameter("odom_topic", "navigation/odometry")
         self.declare_parameter("reference_topic", "/guidance/reference")
         self.declare_parameter("pose_reference_topic", "/guidance/pose_reference")
+        self.declare_parameter("safety_ok_topic", "/guidance/safety_ok")
         self.declare_parameter("cmd_topic", "/control/cmd_vel")
         self.declare_parameter("command_timeout_sec", 1.0)
 
@@ -97,10 +98,14 @@ class HeadingSpeedController(Node):
         self._prev_u_error: float = 0.0
         self._prev_v_error: float = 0.0
         self._last_t = self.get_clock().now()
+        self._safety_ok = True
+        self._safety_seen = False
+        self._safety_hold_xy: Optional[Tuple[float, float]] = None
 
         odom_topic = str(self.get_parameter("odom_topic").value)
         reference_topic = str(self.get_parameter("reference_topic").value)
         pose_topic = str(self.get_parameter("pose_reference_topic").value)
+        safety_topic = str(self.get_parameter("safety_ok_topic").value)
         cmd_topic = str(self.get_parameter("cmd_topic").value)
 
         self._cmd_pub = self.create_publisher(Twist, cmd_topic, 10)
@@ -111,11 +116,13 @@ class HeadingSpeedController(Node):
         self.create_subscription(
             Float64MultiArray, pose_topic, self._on_pose_reference, 10
         )
+        self.create_subscription(Bool, safety_topic, self._on_safety_ok, 10)
         self.create_timer(0.05, self._on_timer)
 
         self.get_logger().info(
             f"heading_speed_controller (2D) | odom={odom_topic} "
-            f"vel_ref={reference_topic} pose_ref={pose_topic} cmd={cmd_topic}"
+            f"vel_ref={reference_topic} pose_ref={pose_topic} "
+            f"safety={safety_topic} cmd={cmd_topic}"
         )
 
     def _on_odom(self, msg: Odometry) -> None:
@@ -138,14 +145,25 @@ class HeadingSpeedController(Node):
         self._last_vel_ref_t = self.get_clock().now()
 
     def _on_pose_reference(self, msg: Float64MultiArray) -> None:
-        if len(msg.data) < 3:
-            self.get_logger().warn("Pose reference must be [x_d, y_d, psi_d].")
+        # 2D mission: [x, y, psi]. 3D mission (same topic): [x, y, z, phi, theta, psi]
+        # — using data[2] as yaw when len>=6 would treat depth as heading (wet-test bug).
+        if len(msg.data) >= 6:
+            self._x_d = float(msg.data[0])
+            self._y_d = float(msg.data[1])
+            self._psi_pose_d = float(msg.data[5])
+        elif len(msg.data) >= 3:
+            self._x_d = float(msg.data[0])
+            self._y_d = float(msg.data[1])
+            self._psi_pose_d = float(msg.data[2])
+        else:
+            self.get_logger().warn("Pose reference must be [x_d, y_d, psi_d] or 3D 6-vector.")
             return
-        self._x_d = float(msg.data[0])
-        self._y_d = float(msg.data[1])
-        self._psi_pose_d = float(msg.data[2])
         self._have_pose_ref = True
         self._last_pose_ref_t = self.get_clock().now()
+
+    def _on_safety_ok(self, msg: Bool) -> None:
+        self._safety_ok = bool(msg.data)
+        self._safety_seen = True
 
     def _publish_zero(self) -> None:
         self._cmd_pub.publish(Twist())
@@ -267,6 +285,19 @@ class HeadingSpeedController(Node):
         self._last_t = now
         if dt <= 0.0 or dt > 0.5:
             dt = 0.05
+
+        # auv_safety keep-out: sticky after first message. Hold current XY (pose mode)
+        # so velocity missions cannot walk the setpoint ahead while blocked.
+        if self._safety_seen and not self._safety_ok:
+            if self._safety_hold_xy is None:
+                self._safety_hold_xy = (float(self._x), float(self._y))
+            self._x_d, self._y_d = self._safety_hold_xy
+            self._psi_pose_d = float(self._psi)
+            self._have_pose_ref = True
+            self._last_pose_ref_t = now
+            self._cmd_pub.publish(self._pose_mode_cmd(dt))
+            return
+        self._safety_hold_xy = None
 
         # Prefer pose when SK (or any pose publisher) is active.
         if pose_ok:

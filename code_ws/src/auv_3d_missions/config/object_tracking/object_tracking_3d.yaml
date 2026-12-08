@@ -2,7 +2,6 @@ object_track_mission_3d:
   ros__parameters:
     odom_topic: "navigation/odometry"
     tracked_objects_topic: "/perception/tracked_objects"
-    frontscan_features_topic: "/perception/frontscan_features"
     pose_reference_topic: "/guidance/pose_reference"
     depth_reference_topic: "/guidance/depth_reference"
     xy_enable_topic: "/guidance/xy_enable"

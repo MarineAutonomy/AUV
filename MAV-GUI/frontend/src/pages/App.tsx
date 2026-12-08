@@ -60,6 +60,8 @@ import { Ping360ScanPanel } from "../components/Ping360ScanPanel";
 import { PathVisualizationPanel } from "../components/PathVisualizationPanel";
 import { NavigatePanel } from "../components/NavigatePanel";
 import { PerceptionPanel } from "../components/PerceptionPanel";
+import { SafetyPanel } from "../components/SafetyPanel";
+import { YoloDetectionOverlay } from "../components/YoloDetectionOverlay";
 import { MissionsPanel } from "../components/MissionsPanel";
 import { ThrusterTeleopPanel } from "../components/ThrusterTeleopPanel";
 import { GroundStationSetupOverlay } from "../components/GroundStationSetupOverlay";
@@ -5034,6 +5036,12 @@ export default function App() {
                             );
                           }}
                         />
+                        {cam.label === "Front" && (
+                          <YoloDetectionOverlay
+                            getRos={getTeleRos}
+                            active={cam.showStream && cam.hasFrame}
+                          />
+                        )}
                       </>
                     ) : cam.wantFeed ? (
                       !webVideoReachable ? (
@@ -6056,7 +6064,13 @@ export default function App() {
             </Box>
           )}
           {rightTab === 5 && (
-            <Box sx={{ flex: 1, minHeight: 0, overflow: "hidden", display: "flex", flexDirection: "column" }}>
+            <Box sx={{ flex: 1, minHeight: 0, overflow: "auto", display: "flex", flexDirection: "column", gap: 1, p: 1 }}>
+              <SafetyPanel
+                apiFetch={apiFetch}
+                appendLog={appendLog}
+                topics={topics}
+                onRefreshTopics={() => refreshTopics({ logErrors: false })}
+              />
               <PerceptionPanel
                 apiFetch={apiFetch}
                 appendLog={appendLog}
@@ -6072,6 +6086,7 @@ export default function App() {
                 appendLog={appendLog}
                 navRunning={navRunning}
                 controlRunning={control2dRunning}
+                otherControlRunning={control3dRunning}
                 navStatusView={navStatusView}
                 controlStatusView={control2dStatusView}
                 onRefreshControlStatus={refreshControlStatus}
@@ -6089,6 +6104,7 @@ export default function App() {
                 appendLog={appendLog}
                 navRunning={navRunning}
                 controlRunning={control3dRunning}
+                otherControlRunning={control2dRunning}
                 navStatusView={navStatusView}
                 controlStatusView={control3dStatusView}
                 onRefreshControlStatus={refreshControlStatus}
@@ -6397,6 +6413,12 @@ export default function App() {
                           );
                         }}
                       />
+                      {cam.label === "Front" && (
+                        <YoloDetectionOverlay
+                          getRos={getTeleRos}
+                          active={cam.showStream && cam.hasFrame}
+                        />
+                      )}
                     </>
                   ) : cam.wantFeed ? (
                     !webVideoReachable ? (

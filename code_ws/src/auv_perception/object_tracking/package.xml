@@ -3,7 +3,7 @@
 <package format="3">
   <name>auv_perception</name>
   <version>0.1.0</version>
-  <description>Shared multi-sensor perception and 3D NED target fusion (Ping360, Frontscan FS450, Camera) for AUV autonomy.</description>
+  <description>Object tracking stack: Ping360 + FrontScan processors, YOLO camera, 3D NED world tracker. Lives under auv_perception/object_tracking; sibling package auv_safety is keep-out.</description>
   <maintainer email="na22b018@smail.iitm.ac.in">aatmaj</maintainer>
   <license>Apache-2.0</license>
 
