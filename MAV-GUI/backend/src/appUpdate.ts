@@ -187,9 +187,72 @@ function httpsGetJson<T>(url: string): Promise<T> {
   });
 }
 
+/**
+ * Resolve the latest release tag without the GitHub REST API.
+ * Unauthenticated API calls are often rate-limited (60/hr); this uses the
+ * public /releases/latest redirect which does not share that quota.
+ */
+function fetchLatestTagViaRedirect(): Promise<string> {
+  const url = `https://github.com/${releaseOwner()}/${releaseRepo()}/releases/latest`;
+  return new Promise((resolve, reject) => {
+    const req = https.get(
+      url,
+      {
+        headers: { "User-Agent": "mav-gui-update-check", Accept: "text/html" },
+        timeout: 12_000,
+      },
+      (res) => {
+        // Do not follow HTML pages — we only want the Location of the first hop.
+        const loc = res.headers.location || "";
+        res.resume();
+        const m = loc.match(/\/releases\/tag\/(v?[\d.]+)/i);
+        if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && m) {
+          resolve(m[1].replace(/^v/i, ""));
+          return;
+        }
+        reject(
+          new Error(
+            `releases/latest redirect failed: HTTP ${res.statusCode || "?"} loc=${loc.slice(0, 120)}`
+          )
+        );
+      }
+    );
+    req.on("timeout", () => req.destroy(new Error("releases/latest timed out")));
+    req.on("error", reject);
+  });
+}
+
+/** Build a synthetic release using conventional mav-gui-${ver}.{deb,AppImage,exe} asset names. */
+function synthesizeRelease(version: string): GhRelease {
+  const ver = version.replace(/^v/i, "");
+  const tag = `v${ver}`;
+  const base = `https://github.com/${releaseOwner()}/${releaseRepo()}/releases/download/${tag}`;
+  const assets: GhAsset[] = [
+    { name: `mav-gui-${ver}.deb`, browser_download_url: `${base}/mav-gui-${ver}.deb` },
+    { name: `mav-gui-${ver}.AppImage`, browser_download_url: `${base}/mav-gui-${ver}.AppImage` },
+    { name: `mav-gui-${ver}.exe`, browser_download_url: `${base}/mav-gui-${ver}.exe` },
+  ];
+  return {
+    tag_name: tag,
+    html_url: `https://github.com/${releaseOwner()}/${releaseRepo()}/releases/tag/${tag}`,
+    assets,
+    draft: false,
+    prerelease: false,
+  };
+}
+
 async function fetchLatestRelease(): Promise<GhRelease> {
   const url = `https://api.github.com/repos/${releaseOwner()}/${releaseRepo()}/releases/latest`;
-  return httpsGetJson<GhRelease>(url);
+  try {
+    return await httpsGetJson<GhRelease>(url);
+  } catch (apiErr) {
+    // Rate limit / network: fall back to the public release redirect + known asset names.
+    const ver = await fetchLatestTagViaRedirect();
+    if (!isNumericVersionTag(ver)) {
+      throw apiErr instanceof Error ? apiErr : new Error(String(apiErr));
+    }
+    return synthesizeRelease(ver);
+  }
 }
 
 function emptyInfo(extra: Partial<AppUpdateInfo> = {}): AppUpdateInfo {
