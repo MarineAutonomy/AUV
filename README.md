@@ -15,6 +15,8 @@ Monorepo for **autonomous underwater vehicle (AUV)** software: ROS 2 guidance, n
 | [`system_setups/`](system_setups/) | Operational runbooks (e.g. Jetson Wi-Fi, SSH, Docker, DVL SSH tunnel, DDS tuning). |
 | [`kf_tests/`](kf_tests/) | Offline **EKF replay / evaluation** against ROS 2 bags using the same filter core as the `navigation` package. |
 | [`requirements.txt`](requirements.txt) | Python dependencies used in the container / lab environment (NumPy, SciPy, plotting, serial, modem-related libs, etc.). |
+| [`MAV-GUI/`](MAV-GUI/) | **Operator PC desktop GUI** (Electron). Packaged installers (`.deb` / AppImage / `.exe`) are published on [AUV Releases](https://github.com/Aatmaj9/AUV/releases); bump `MAV-GUI/desktop/package.json` and push a `v*` tag. |
+| [`vehicle_data/`](vehicle_data/) | Vehicle-side camera intrinsics and YOLO model registry (weights gitignored). |
 
 ---
 
@@ -171,3 +173,17 @@ Core ROS packages in `code_ws` declare maintainer **aatmaj** and license **Apach
 
 ---
 
+
+## Operator PC GUI (MAV-GUI)
+
+The desktop operator UI lives in [`MAV-GUI/`](MAV-GUI/). Packaged installers are published on **[AUV Releases](https://github.com/Aatmaj9/AUV/releases)** as `mav-gui-<version>.deb` / AppImage / `.exe`.
+
+**Install once:** download the `.deb` from a release and run `sudo apt install ./mav-gui-*.deb`.
+
+**Updates:** a packaged MAV GUI checks AUV Releases on launch and can show **Update available**. Choose **Install** to download the new installer and open it; finish with the OS prompt, then relaunch.
+
+**Cut a release:**
+
+1. Set `"version"` in `MAV-GUI/desktop/package.json` (e.g. `1.0.0`).
+2. Commit, tag `v1.0.0`, push the tag (`git push origin v1.0.0`).
+3. The `mav-gui-release` workflow builds Linux and Windows artifacts and attaches them to that release.

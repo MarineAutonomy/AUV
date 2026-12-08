@@ -13,7 +13,8 @@ ground_station/ros2_ws/log/
 *.mp4
 *.zip
 *.AppImage
-MAV-GUI/
+# MAV-GUI is part of this repo (desktop releases publish from AUV GitHub Releases).
+# Its own .gitignore excludes node_modules/, dist/, dist-electron/, etc.
 kf_tests/run*/
 SS450-Data/
 __pycache__/
@@ -24,5 +25,7 @@ __pycache__/
 vehicle_data/models/*
 !vehicle_data/models/registry.example.yaml
 
-# Dev-PC only (not for the vehicle): local test helpers
-scripts/
+# Dev-PC only (not for the vehicle): local test helpers at repo root
+/scripts/
+
+MAV-GUI/.git.retired/

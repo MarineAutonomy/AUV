@@ -1,0 +1,103 @@
+# Build MAV-GUI desktop installers and attach them to an AUV GitHub Release.
+# Trigger: push a version tag, e.g. v1.0.0 (must match MAV-GUI/desktop/package.json "version").
+name: mav-gui-release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: MAV-GUI/desktop
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.12"
+          cache: npm
+          cache-dependency-path: |
+            MAV-GUI/desktop/package-lock.json
+            MAV-GUI/backend/package-lock.json
+            MAV-GUI/frontend/package-lock.json
+
+      - name: Check tag matches package.json version
+        working-directory: .
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          PKG="$(node -p "require('./MAV-GUI/desktop/package.json').version")"
+          if [ "$TAG" != "$PKG" ]; then
+            echo "Tag v$TAG does not match MAV-GUI/desktop/package.json version $PKG" >&2
+            exit 1
+          fi
+
+      - name: Install desktop deps
+        run: npm ci
+
+      - name: Build Linux AppImage + .deb
+        run: npm run linux
+        env:
+          # electron-builder may want this on CI
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload Linux artifacts to release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            MAV-GUI/desktop/dist-electron/mav-gui-*.deb
+            MAV-GUI/desktop/dist-electron/mav-gui-*.AppImage
+            MAV-GUI/desktop/dist-electron/mav-gui
+            MAV-GUI/desktop/dist-electron/LINUX-README.txt
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: MAV-GUI/desktop
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.12"
+          cache: npm
+          cache-dependency-path: |
+            MAV-GUI/desktop/package-lock.json
+            MAV-GUI/backend/package-lock.json
+            MAV-GUI/frontend/package-lock.json
+
+      - name: Check tag matches package.json version
+        working-directory: .
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          PKG="$(node -p "require('./MAV-GUI/desktop/package.json').version")"
+          if [ "$TAG" != "$PKG" ]; then
+            echo "Tag v$TAG does not match MAV-GUI/desktop/package.json version $PKG" >&2
+            exit 1
+          fi
+
+      - name: Install desktop deps
+        run: npm ci
+
+      - name: Build Windows installer
+        run: npm run win
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload Windows artifacts to release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            MAV-GUI/desktop/dist-electron/mav-gui-*.exe
+          fail_on_unmatched_files: true
+          generate_release_notes: true
