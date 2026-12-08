@@ -1,7 +1,7 @@
 # MAV-GUI
 
 Desktop and web-based interface for controlling and monitoring your AUV/ASV fleet from your PC. 
-**Onboard layout:** This GUI expects the same repository layout as the [AUV](https://github.com/Aatmaj9/AUV) software stack on the vehicle. Clone that repo on the AUV machine and keep the expected folder structure so paths and tooling match what the GUI assumes.
+**Onboard layout:** This GUI expects the same repository layout as the [AUV](https://github.com/MarineAutonomy/AUV) software stack on the vehicle. Clone that repo on the AUV machine and keep the expected folder structure so paths and tooling match what the GUI assumes.
 
 ---
 
@@ -90,9 +90,9 @@ npm run win        # Windows
 
 ---
 
-Use releases when you want a packaged app without building locally. Installers are published from the **[AUV repository Releases](https://github.com/Aatmaj9/AUV/releases)** (not a separate MAV-GUI repo).
+Use releases when you want a packaged app without building locally. Installers are published from the **[AUV repository Releases](https://github.com/MarineAutonomy/AUV/releases)** (not a separate MAV-GUI repo).
 
-1. Open the **[AUV Releases](https://github.com/Aatmaj9/AUV/releases)** page.
+1. Open the **[AUV Releases](https://github.com/MarineAutonomy/AUV/releases)** page.
 2. Download the artifact for your system (`mav-gui-<version>.deb` / AppImage / `.exe`):
    - **Linux (any Ubuntu PC — recommended):** run the **`mav-gui`** launcher next to the AppImage (no FUSE required):
      ```bash

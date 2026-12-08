@@ -129,7 +129,7 @@ function startBackend() {
       // Packaged update check (AUV GitHub Releases). Dev runs leave these unset.
       MAV_GUI_APP_VERSION: app.getVersion(),
       MAV_GUI_PACKAGED: app.isPackaged ? "1" : "0",
-      MAV_GUI_UPDATE_OWNER: process.env.MAV_GUI_UPDATE_OWNER || "Aatmaj9",
+      MAV_GUI_UPDATE_OWNER: process.env.MAV_GUI_UPDATE_OWNER || "MarineAutonomy",
       MAV_GUI_UPDATE_REPO: process.env.MAV_GUI_UPDATE_REPO || "AUV",
     },
     stdio: "inherit",

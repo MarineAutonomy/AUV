@@ -59,7 +59,7 @@ export function readCurrentAppVersion(): string | null {
 }
 
 function releaseOwner(): string {
-  return (process.env.MAV_GUI_UPDATE_OWNER || "Aatmaj9").trim() || "Aatmaj9";
+  return (process.env.MAV_GUI_UPDATE_OWNER || "MarineAutonomy").trim() || "MarineAutonomy";
 }
 
 function releaseRepo(): string {
