@@ -6,6 +6,7 @@ import DeleteSweepIcon from "@mui/icons-material/DeleteSweep";
 import ROSLIB from "roslib";
 import { extractNumericSeries } from "../ros/plotExtract";
 import { getTopicTypeViaRosapi, normalizeRoslibMessageType } from "../ros/rosbridgeTopic";
+import { OdometryPosePanel } from "./OdometryPosePanel";
 
 type ApiFetch = (path: string, init?: RequestInit) => Promise<Response>;
 
@@ -1150,9 +1151,12 @@ type GridPlotProps = {
   onRotChange: (r: Rot) => void;
   /** Orbit drag finished (magnetic snap to flat views). */
   onRotEnd?: () => void;
-  /** Double-click: snap camera back to the plane's flat view. */
+  /**
+   * Double-click / parent full reset: restore top-down N-E camera (and bump resetNonce to fit).
+   * Must NOT be invoked from the resetNonce fit path — that caused a reset loop.
+   */
   onResetView: () => void;
-  /** Increment to reset zoom/pan (toolbar "Reset view"). */
+  /** Increment to reset zoom/pan only (toolbar "Reset view" / after onResetView). */
   resetNonce?: number;
 };
 
@@ -1237,7 +1241,7 @@ function NedGridPlot({
     viewRef.current.tgt = tgt;
   }, [pxPerM, tgt]);
 
-  // Toolbar "Reset view": same as double-click (zoom/pan to fit + camera back to the plane view).
+  // Toolbar "Reset view" bumps resetNonce → fit zoom/pan only (camera reset is handled by parent).
   useEffect(() => {
     if (resetNonce > 0) resetFnRef.current?.();
   }, [resetNonce]);
@@ -1274,7 +1278,8 @@ function NedGridPlot({
       setTgt(t1);
     };
 
-    const onDblClick = () => {
+    /** Zoom/pan to fit path around origin — does not touch camera rotation. */
+    const fitView = () => {
       const { w, h } = sizeRef.current;
       const innerW = Math.max(40, w - PLOT_PAD * 2);
       const innerH = Math.max(40, h - PLOT_PAD * 2);
@@ -1284,9 +1289,14 @@ function NedGridPlot({
       viewRef.current = { pxPerM: fit, tgt: zero };
       setPxPerM(fit);
       setTgt(zero);
+    };
+    // Parent resetView bumps resetNonce → fit only. Must not call onResetView here (that looped).
+    resetFnRef.current = fitView;
+
+    // Double-click: parent does camera + nonce (fit). Do not fit here to avoid double work.
+    const onDblClick = () => {
       onResetViewRef.current();
     };
-    resetFnRef.current = onDblClick;
 
     const onPointerDown = (ev: PointerEvent) => {
       // Left = orbit, right/middle = pan.
@@ -2383,95 +2393,107 @@ export function PathVisualizationPanel({
         >
           <Box
             sx={{
-              px: 1.5,
-              py: 1,
+              flex: "1 1 0",
+              minHeight: 0,
               display: "flex",
-              alignItems: "center",
-              gap: 1,
-              borderBottom: "1px solid rgba(255,255,255,0.1)",
+              flexDirection: "column",
+              overflow: "hidden",
             }}
           >
-            <Typography variant="subtitle2" sx={{ flex: 1, fontWeight: 700 }}>
-              Recorded missions
-            </Typography>
-            <IconButton
-              size="small"
-              aria-label="Refresh recorded missions"
-              disabled={recordedLoading || offlinePreview}
-              onClick={() => void refreshRecordedRuns()}
+            <Box
+              sx={{
+                px: 1.25,
+                py: 0.85,
+                display: "flex",
+                alignItems: "center",
+                gap: 1,
+                borderBottom: "1px solid rgba(255,255,255,0.1)",
+              }}
             >
-              <RefreshIcon fontSize="small" />
-            </IconButton>
-          </Box>
-          <Typography variant="caption" sx={{ px: 1.5, pt: 1, color: "#ffd54f", fontWeight: 600 }}>
-            Replay shows as a yellow arrow; green is the live vehicle
-          </Typography>
-          <Box sx={{ flex: 1, overflow: "auto", px: 1.25, py: 1 }}>
-            {recordedLoading && recordedRuns.length === 0 ? (
-              <Typography variant="body2" sx={{ opacity: 0.6, px: 0.5 }}>
-                Loading…
+              <Typography variant="subtitle2" sx={{ flex: 1, fontWeight: 700 }}>
+                Recorded missions
               </Typography>
-            ) : recordedRuns.length === 0 ? (
-              <Typography variant="body2" sx={{ opacity: 0.6, px: 0.5 }}>
-                No mission recordings yet.
-              </Typography>
-            ) : (
-              recordedRuns.map((run) => {
-                const isPlaying = playingRun === run.name;
-                return (
-                  <Box
-                    key={run.name}
-                    sx={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 1,
-                      px: 1,
-                      py: 0.75,
-                      mb: 0.75,
-                      borderRadius: 1,
-                      border: "1px solid",
-                      borderColor: isPlaying ? "success.main" : "divider",
-                      bgcolor: isPlaying ? "rgba(76, 175, 80, 0.12)" : "rgba(255,255,255,0.03)",
-                    }}
-                  >
-                    <Box sx={{ flex: 1, minWidth: 0 }}>
-                      <Typography variant="body2" sx={{ fontWeight: 700 }} noWrap title={run.label || run.name}>
-                        {run.label || run.name}
-                      </Typography>
-                      {run.label ? (
-                        <Typography variant="caption" sx={{ opacity: 0.65, fontFamily: "monospace" }} noWrap>
-                          {run.name}
+              <IconButton
+                size="small"
+                aria-label="Refresh recorded missions"
+                disabled={recordedLoading || offlinePreview}
+                onClick={() => void refreshRecordedRuns()}
+              >
+                <RefreshIcon fontSize="small" />
+              </IconButton>
+            </Box>
+            <Typography variant="caption" sx={{ px: 1.25, pt: 0.75, color: "#ffd54f", fontWeight: 600 }}>
+              Replay shows as a yellow arrow; green is the live vehicle
+            </Typography>
+            <Box sx={{ flex: 1, overflow: "auto", px: 1, py: 0.75 }}>
+              {recordedLoading && recordedRuns.length === 0 ? (
+                <Typography variant="body2" sx={{ opacity: 0.6, px: 0.5 }}>
+                  Loading…
+                </Typography>
+              ) : recordedRuns.length === 0 ? (
+                <Typography variant="body2" sx={{ opacity: 0.6, px: 0.5 }}>
+                  No mission recordings yet.
+                </Typography>
+              ) : (
+                recordedRuns.map((run) => {
+                  const isPlaying = playingRun === run.name;
+                  return (
+                    <Box
+                      key={run.name}
+                      sx={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 1,
+                        px: 1,
+                        py: 0.75,
+                        mb: 0.75,
+                        borderRadius: 1,
+                        border: "1px solid",
+                        borderColor: isPlaying ? "success.main" : "divider",
+                        bgcolor: isPlaying ? "rgba(76, 175, 80, 0.12)" : "rgba(255,255,255,0.03)",
+                      }}
+                    >
+                      <Box sx={{ flex: 1, minWidth: 0 }}>
+                        <Typography variant="body2" sx={{ fontWeight: 700 }} noWrap title={run.label || run.name}>
+                          {run.label || run.name}
                         </Typography>
-                      ) : null}
+                        {run.label ? (
+                          <Typography variant="caption" sx={{ opacity: 0.65, fontFamily: "monospace" }} noWrap>
+                            {run.name}
+                          </Typography>
+                        ) : null}
+                      </Box>
+                      {isPlaying ? (
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          color="error"
+                          disabled={stopBusy}
+                          onClick={() => void stopRecordedPlayback()}
+                          sx={{ flexShrink: 0, minWidth: 64 }}
+                        >
+                          {stopBusy ? "…" : "Stop"}
+                        </Button>
+                      ) : (
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          color="primary"
+                          disabled={replayBlocked || playBusy !== null || stopBusy}
+                          onClick={() => void playRecordedRun(run.name)}
+                          sx={{ flexShrink: 0, minWidth: 72 }}
+                        >
+                          {playBusy === run.name ? "…" : "Replay"}
+                        </Button>
+                      )}
                     </Box>
-                    {isPlaying ? (
-                      <Button
-                        size="small"
-                        variant="outlined"
-                        color="error"
-                        disabled={stopBusy}
-                        onClick={() => void stopRecordedPlayback()}
-                        sx={{ flexShrink: 0, minWidth: 64 }}
-                      >
-                        {stopBusy ? "…" : "Stop"}
-                      </Button>
-                    ) : (
-                      <Button
-                        size="small"
-                        variant="outlined"
-                        color="primary"
-                        disabled={replayBlocked || playBusy !== null || stopBusy}
-                        onClick={() => void playRecordedRun(run.name)}
-                        sx={{ flexShrink: 0, minWidth: 72 }}
-                      >
-                        {playBusy === run.name ? "…" : "Replay"}
-                      </Button>
-                    )}
-                  </Box>
-                );
-              })
-            )}
+                  );
+                })
+              )}
+            </Box>
           </Box>
+
+          <OdometryPosePanel getRos={getRos} offlinePreview={offlinePreview} />
         </Box>
       </Box>
     </Box>
