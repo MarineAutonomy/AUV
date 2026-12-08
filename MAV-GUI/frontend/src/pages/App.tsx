@@ -401,6 +401,8 @@ export default function App() {
   const [rosGraphLoading, setRosGraphLoading] = useState(false);
   const [connected, setConnected] = useState(false);
   const [connectedLabel, setConnectedLabel] = useState<string>("not connected");
+  /** Packaged / desktop app version for the landing header (e.g. v1.0.2). */
+  const [appVersion, setAppVersion] = useState<string | null>(null);
   const [openDashboards, setOpenDashboards] = useState<string[]>([]);
   const [activeDashboardTargetId, setActiveDashboardTargetId] = useState<string | null>(null);
   const [status, setStatus] = useState<{
@@ -738,6 +740,23 @@ export default function App() {
       return fetch(`${httpBase}${path}`, { ...init, headers });
     };
   }, [currentTargetId, httpBase]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const r = await apiFetch("/api/app/update");
+        const j = (await r.json().catch(() => null)) as { currentVersion?: string | null } | null;
+        if (cancelled || !r.ok || !j?.currentVersion) return;
+        setAppVersion(String(j.currentVersion).replace(/^v/i, ""));
+      } catch {
+        // ignore — header version is optional
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [apiFetch]);
 
   function camImageSize(): { w: number; h: number } | null {
     const w = parseParamNumber(camImageWidth, { min: 160, max: 1920, integer: true });
@@ -3456,10 +3475,36 @@ export default function App() {
         {apiFetch ? <GroundStationSetupOverlay apiFetch={apiFetch} /> : null}
         {apiFetch ? <AppUpdateBanner apiFetch={apiFetch} /> : null}
         <AppBar position="static" sx={{ backgroundColor: "#1565c0" }}>
-          <Toolbar variant="dense" sx={{ justifyContent: "center", minHeight: 40, py: 0 }}>
+          <Toolbar
+            variant="dense"
+            sx={{
+              position: "relative",
+              justifyContent: "center",
+              minHeight: 40,
+              py: 0,
+              px: 2,
+            }}
+          >
             <Typography variant="subtitle1" sx={{ fontWeight: 800, letterSpacing: 0.6 }}>
               Marine Autonomous Vehicles Laboratory GUI
             </Typography>
+            {appVersion ? (
+              <Typography
+                variant="caption"
+                sx={{
+                  position: "absolute",
+                  right: 16,
+                  top: "50%",
+                  transform: "translateY(-50%)",
+                  fontWeight: 700,
+                  letterSpacing: 0.4,
+                  opacity: 0.95,
+                  fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+                }}
+              >
+                v{appVersion}
+              </Typography>
+            ) : null}
           </Toolbar>
         </AppBar>
 

@@ -54,8 +54,27 @@ export function isPackagedApp(): boolean {
 }
 
 export function readCurrentAppVersion(): string | null {
-  const v = (process.env.MAV_GUI_APP_VERSION || "").trim().replace(/^v/i, "");
-  return v || null;
+  const fromEnv = (process.env.MAV_GUI_APP_VERSION || "").trim().replace(/^v/i, "");
+  if (fromEnv) return fromEnv;
+  // Dev / unpackaged: fall back to desktop package.json next to MAV-GUI.
+  try {
+    const candidates = [
+      path.join(process.cwd(), "desktop", "package.json"),
+      path.join(process.cwd(), "..", "desktop", "package.json"),
+      path.join(__dirname, "..", "..", "desktop", "package.json"),
+    ];
+    for (const p of candidates) {
+      if (!fs.existsSync(p)) continue;
+      const raw = JSON.parse(fs.readFileSync(p, "utf8")) as { version?: string };
+      const v = String(raw.version || "")
+        .trim()
+        .replace(/^v/i, "");
+      if (v) return v;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
 }
 
 function releaseOwner(): string {
