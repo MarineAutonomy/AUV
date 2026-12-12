@@ -14,9 +14,11 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sbg_driver.msg import SbgEkfQuat, SbgImuData
 from sensor_msgs.msg import Imu, JointState, Range
-from std_msgs.msg import Float64MultiArray
+from std_msgs.msg import Bool, Float64MultiArray, String
+from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 
 from navigation.ekf_nav import NavEKF
+from navigation.filter_ready import FilterReadyConfig, evaluate_filter_ready
 from navigation.imu_enu_to_ned import imu_enu_to_ned
 from navigation.nav_depth_altitude import (
     altitude_outlier,
@@ -125,6 +127,12 @@ class NavigationFilterNode(Node):
         self._dvl_dr_origin = None
         self._dvl_dr_initialized = False
         self._dvl_dr_init_time = None
+        self._last_dvl_lock_t: float | None = None
+        self._depth_seeded = False
+        self._filter_ready_cfg = FilterReadyConfig(
+            dvl_lock_timeout_s=float(vessel.get("dvl_lock_timeout_s", 2.0))
+        )
+        self._last_filter_ready = False
 
         # Live-run KF: capture body gyro bias at IMU init (raw gyro while quat is level).
         self._gyro_bias = None  # np.ndarray shape (3,)
@@ -321,6 +329,34 @@ class NavigationFilterNode(Node):
         self.odom_pub = self.create_publisher(Odometry, self.odom_topic, 10)
         self.state_pub = self.create_publisher(Float64MultiArray, self.state_topic, 10)
 
+        ready_name = vessel["agents"][0].get("filter_ready_topic", "navigation/filter_ready")
+        status_name = vessel["agents"][0].get("nav_status_topic", "navigation/status")
+        if apply_prefix:
+            self.filter_ready_topic = f"/{self.topic_prefix}/{ready_name}"
+            self.nav_status_topic = f"/{self.topic_prefix}/{status_name}"
+        else:
+            self.filter_ready_topic = (
+                ready_name if ready_name.startswith("/") else f"/{ready_name}"
+            )
+            self.nav_status_topic = (
+                status_name if status_name.startswith("/") else f"/{status_name}"
+            )
+        latch_qos = QoSProfile(
+            depth=1,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            reliability=ReliabilityPolicy.RELIABLE,
+            history=HistoryPolicy.KEEP_LAST,
+        )
+        self.filter_ready_pub = self.create_publisher(Bool, self.filter_ready_topic, latch_qos)
+        self.nav_status_pub = self.create_publisher(String, self.nav_status_topic, latch_qos)
+        # Fail-closed until stages complete.
+        ready0 = Bool()
+        ready0.data = False
+        self.filter_ready_pub.publish(ready0)
+        st0 = String()
+        st0.data = "stage=waiting_imu_init ready=false"
+        self.nav_status_pub.publish(st0)
+
         self.create_timer(float(self.vessel["time_step"]), self.update_odometry)
 
         self.dt = float(self.vessel["time_step"])
@@ -328,6 +364,9 @@ class NavigationFilterNode(Node):
         if vessel_file:
             self.get_logger().info(f"Vessel data file: {vessel_file}")
         self.get_logger().info(f"Publishing odometry: {self.odom_topic}")
+        self.get_logger().info(
+            f"Filter ready: {self.filter_ready_topic} status: {self.nav_status_topic}"
+        )
 
     def _sensor_topic(self, sensor, apply_prefix):
         if "sensor_topic" not in sensor:
@@ -554,6 +593,7 @@ class NavigationFilterNode(Node):
 
         if not msg.velocity_valid:
             return
+        self._last_dvl_lock_t = time.monotonic()
         y = np.array([[msg.velocity.x], [msg.velocity.y], [msg.velocity.z]])
         r_bs_b = np.array(sensor["sensor_location"])
         Theta_bs = np.array(sensor["sensor_orientation"])
@@ -668,6 +708,7 @@ class NavigationFilterNode(Node):
                 self.ekf.x[1, 0] = float(y_ned[1])
                 if self.first_pos_flag:
                     self.first_pos_flag = False
+                self._publish_filter_ready()
             else:
                 y_ned = self._dvl_dr_to_ned(y_raw)
                 if self._dvl_dr_R_to_ned is not None:
@@ -755,12 +796,14 @@ class NavigationFilterNode(Node):
                     self.ekf.x[2, 0] = 0.0
                     self._last_good_z = 0.0
                     self._altitude_origin_set = True
+                    self._depth_seeded = True
                     if self.first_pos_flag:
                         self.first_pos_flag = False
                 self.get_logger().info(
                     f"Altitude origin [{sensor_key}] alt0={alt:.3f} m "
                     f"(float body depth z≈0 once any altimeter locks)"
                 )
+                self._publish_filter_ready()
                 return
 
             prev_alt = self._last_alt_by_sensor.get(sensor_key)
@@ -804,6 +847,7 @@ class NavigationFilterNode(Node):
                 # Hard-lock depth to altimeter so gated/free-run Z cannot stick.
                 self.ekf.x[2, 0] = z_meas
                 self.ekf.x[8, 0] = 0.0  # stop integrating bad heave into depth
+                self._depth_seeded = True
                 return
 
             H = np.zeros((1, self.n_state))
@@ -819,6 +863,7 @@ class NavigationFilterNode(Node):
                 imu_ssa=False,
                 mahalanobis_gate=gate,
             )
+            self._depth_seeded = True
 
     def ping_range_callback(self, msg: Range, sensor: dict):
         r = float(msg.range)
@@ -849,8 +894,10 @@ class NavigationFilterNode(Node):
                 z_sensor = z_sb - r
                 z_body = z_sensor - (R_nb @ r_bs_b)[2]
                 self.ekf.x[2, 0] = float(z_body)
+                self._depth_seeded = True
                 if self.first_pos_flag:
                     self.first_pos_flag = False
+                self._publish_filter_ready()
             else:
                 H = jacobian_range(xv, z_sb, r_bs_b, Theta_bs, self.n_state)
                 h_x = np.array([[predict_range(xv, z_sb, r_bs_b, Theta_bs)]])
@@ -863,6 +910,29 @@ class NavigationFilterNode(Node):
                     imu_ssa=False,
                     mahalanobis_gate=self.mahalanobis_gate,
                 )
+                self._depth_seeded = True
+
+    def _publish_filter_ready(self) -> None:
+        flags, status = evaluate_filter_ready(
+            imu_init=not self.first_imu_flag,
+            gyro_bias=self._gyro_bias_ready,
+            last_dvl_lock_t=self._last_dvl_lock_t,
+            dr_handshake=self._dvl_dr_initialized,
+            depth_seed=self._depth_seeded,
+            now=time.monotonic(),
+            cfg=self._filter_ready_cfg,
+        )
+        if flags.ready != self._last_filter_ready:
+            self._last_filter_ready = flags.ready
+            self.get_logger().info(
+                f"filter_ready → {flags.ready} ({flags.waiting_stage()})"
+            )
+        msg = Bool()
+        msg.data = bool(flags.ready)
+        self.filter_ready_pub.publish(msg)
+        st = String()
+        st.data = status
+        self.nav_status_pub.publish(st)
 
     def update_odometry(self):
         u = np.zeros(self.ekf.n_inp)
@@ -900,6 +970,9 @@ class NavigationFilterNode(Node):
         state_msg = Float64MultiArray()
         state_msg.data = x.tolist()
         self.state_pub.publish(state_msg)
+
+        # Refresh readiness every tick (dvl_lock freshness can expire).
+        self._publish_filter_ready()
 
 
 def main():

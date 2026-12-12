@@ -33,6 +33,21 @@ frontscan_processor_node:
     emergency_stop_m: 0.40
     emergency_confirm_pings: 2
 
+# Class-agnostic camera proposals (class_id=0). Always started unless camera_detector:=none.
+agnostic_detector_node:
+  ros__parameters:
+    image_topic: "/front/image_raw"
+    detections_topic: "/perception/camera_detections_2d"
+    enabled: true
+    downsample: 2
+    backend: "auto"
+    morph_close_px: 3
+    morph_open_px: 1
+    min_area_px: 220
+    max_detections: 8
+    contrast_thresh: 22.0
+    border_frac: 0.06
+
 # Lab/CLI only (`camera_detector:=hsv|both`). Operational Start (GUI/agent) uses YOLO + registry.
 vision_detector_node:
   ros__parameters:

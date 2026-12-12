@@ -4,14 +4,17 @@ import {
   Box,
   Button,
   Chip,
+  IconButton,
   Table,
   TableBody,
   TableCell,
   TableHead,
   TableRow,
   TextField,
+  Tooltip,
   Typography,
 } from "@mui/material";
+import RefreshIcon from "@mui/icons-material/Refresh";
 
 type Props = {
   bagPlaybackRun: string | null;
@@ -61,6 +64,12 @@ export function NavigatePanel({
   const [navBusy, setNavBusy] = useState(false);
   const [kfBusy, setKfBusy] = useState<string | null>(null);
   const [topicsRefreshing, setTopicsRefreshing] = useState(false);
+  const [integrityRunning, setIntegrityRunning] = useState(false);
+  const [integrityNavOk, setIntegrityNavOk] = useState<boolean | null>(null);
+  const [integrityReason, setIntegrityReason] = useState("");
+  const [integrityView, setIntegrityView] = useState<"checking" | "active" | "inactive">(
+    offlinePreview ? "inactive" : "checking"
+  );
   // Defaults match code_ws/.../vessel_data.example.yml (offline demo until Reload).
   const [kfParams, setKfParams] = useState({
     time_step: "0.1",
@@ -284,6 +293,48 @@ export function NavigatePanel({
     return () => window.clearInterval(id);
   }, [onRefreshTopics]);
 
+  async function refreshIntegrityStatus() {
+    if (offlinePreview) {
+      setIntegrityRunning(false);
+      setIntegrityNavOk(null);
+      setIntegrityReason("");
+      setIntegrityView("inactive");
+      return;
+    }
+    try {
+      const r = await apiFetch("/api/nav_integrity/status");
+      const j = (await r.json().catch(() => null)) as {
+        navIntegrityRunning?: boolean;
+        navOk?: boolean | null;
+        reason?: string;
+      } | null;
+      if (!r.ok || !j) {
+        setIntegrityRunning(false);
+        setIntegrityNavOk(null);
+        setIntegrityReason("");
+        setIntegrityView("inactive");
+        return;
+      }
+      const running = !!j.navIntegrityRunning;
+      setIntegrityRunning(running);
+      setIntegrityNavOk(typeof j.navOk === "boolean" ? j.navOk : null);
+      setIntegrityReason(typeof j.reason === "string" ? j.reason : "");
+      setIntegrityView(running ? "active" : "inactive");
+    } catch {
+      setIntegrityRunning(false);
+      setIntegrityNavOk(null);
+      setIntegrityReason("");
+      setIntegrityView("inactive");
+    }
+  }
+
+  useEffect(() => {
+    void refreshIntegrityStatus();
+    const id = window.setInterval(() => void refreshIntegrityStatus(), 2000);
+    return () => window.clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [apiFetch, offlinePreview]);
+
   const availableTopics = useMemo(() => topicSet(topics), [topics]);
 
   const topicChips = useMemo(() => {
@@ -346,9 +397,11 @@ export function NavigatePanel({
       }
       appendLog(`[nav] started (${bagPlaybackRun ? `bag: ${bagPlaybackRun}` : "live"})\n\n`);
       void onRefreshNavStatus();
+      void refreshIntegrityStatus();
     } catch (e) {
       appendLog(`[nav] error: ${String(e)}\n\n`);
       void onRefreshNavStatus();
+      void refreshIntegrityStatus();
     } finally {
       setNavBusy(false);
     }
@@ -365,13 +418,46 @@ export function NavigatePanel({
         appendLog("[nav] stopped\n\n");
       }
       void onRefreshNavStatus();
+      void refreshIntegrityStatus();
     } catch (e) {
       appendLog(`[nav] stop error: ${String(e)}\n\n`);
       void onRefreshNavStatus();
+      void refreshIntegrityStatus();
     } finally {
       setNavBusy(false);
     }
   }
+
+  const integrityWaiting =
+    integrityRunning &&
+    integrityNavOk === false &&
+    (integrityReason.startsWith("waiting_") || integrityReason === "settle");
+  const integrityChipLabel =
+    integrityView === "checking"
+      ? "Integrity: checking"
+      : !integrityRunning
+        ? "Integrity: stopped"
+        : integrityNavOk === true
+          ? "Integrity: OK"
+          : integrityWaiting
+            ? integrityReason.startsWith("waiting_")
+              ? `Integrity: ${integrityReason.replace(/^waiting_/, "wait ")}`
+              : "Integrity: settling"
+            : integrityNavOk === false
+              ? "Integrity: FAULT"
+              : "Integrity: running";
+  const integrityChipColor =
+    integrityView === "checking"
+      ? "warning"
+      : !integrityRunning
+        ? "default"
+        : integrityNavOk === true
+          ? "success"
+          : integrityWaiting
+            ? "warning"
+            : integrityNavOk === false
+              ? "error"
+              : "warning";
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0, overflow: "auto", p: 2, gap: 2 }}>
@@ -379,25 +465,43 @@ export function NavigatePanel({
         <Alert severity="info" sx={{ flex: 1 }}>
           Runs the Kalman filter and publishes the estimated state on <code>navigation/odometry</code>.
         </Alert>
-        <Chip
-          label={
-            navStatusView === "checking"
-              ? "Nav: checking"
-              : navRunning
-                ? "Nav: running"
-                : "Nav: stopped"
-          }
-          color={
-            navStatusView === "checking"
-              ? "warning"
-              : navRunning
-                ? "success"
-                : "default"
-          }
-          size="small"
-          variant="outlined"
-          sx={{ mt: 0.5, flexShrink: 0 }}
-        />
+        <Box
+          sx={{
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "flex-end",
+            gap: 0.5,
+            mt: 0.5,
+            flexShrink: 0,
+          }}
+        >
+          <Chip
+            label={
+              navStatusView === "checking"
+                ? "Nav: checking"
+                : navRunning
+                  ? "Nav: running"
+                  : "Nav: stopped"
+            }
+            color={
+              navStatusView === "checking"
+                ? "warning"
+                : navRunning
+                  ? "success"
+                  : "default"
+            }
+            size="small"
+            variant="outlined"
+          />
+          <Tooltip title={integrityReason ? `reason: ${integrityReason}` : "Odometry watchdog → /guidance/nav_ok"}>
+            <Chip
+              label={integrityChipLabel}
+              color={integrityChipColor}
+              size="small"
+              variant="outlined"
+            />
+          </Tooltip>
+        </Box>
       </Box>
 
       <Box
@@ -656,9 +760,19 @@ export function NavigatePanel({
           </Box>
         ))}
         <Box sx={{ flex: 1 }} />
-        <Button size="small" variant="outlined" disabled={topicsRefreshing} onClick={() => void refreshTopicList()}>
-          {topicsRefreshing ? "Refreshing…" : "Refresh topics"}
-        </Button>
+        <Tooltip title="Refresh topics">
+          <span>
+            <IconButton
+              size="small"
+              aria-label="Refresh topics"
+              disabled={topicsRefreshing}
+              onClick={() => void refreshTopicList()}
+              sx={{ color: "rgba(255,255,255,0.75)" }}
+            >
+              <RefreshIcon sx={{ fontSize: 20 }} />
+            </IconButton>
+          </span>
+        </Tooltip>
       </Box>
 
       <Box sx={{ display: "flex", gap: 1, alignItems: "center", flexWrap: "wrap" }}>

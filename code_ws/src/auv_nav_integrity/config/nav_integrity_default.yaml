@@ -1,0 +1,24 @@
+# Navigation integrity watchdog (odometry health). Independent of FrontScan auv_safety.
+nav_integrity_node:
+  ros__parameters:
+    odom_topic: "/navigation/odometry"
+    filter_ready_topic: "/navigation/filter_ready"
+    nav_status_topic: "/navigation/status"
+    nav_ok_topic: "/guidance/nav_ok"
+    status_topic: "/nav_integrity/status"
+    thruster_topic: "/auv/thruster_cmd"
+    # Backup: force neutral PWM while faulted (controllers also respect nav_ok).
+    publish_thruster_neutral_on_fault: true
+    pwm_neutral: 1500
+    publish_hz: 10.0
+
+    settle_s: 3.0              # pose-jump grace only AFTER filter_ready
+    odom_timeout_s: 1.0        # no odom → nav_ok=false
+    max_pose_jump_m: 1.5
+    max_linear_speed_mps: 2.5
+    max_angular_speed_rps: 2.0
+    max_roll_deg: 50.0
+    max_pitch_deg: 50.0
+    latch_fault: true          # stay false until node restart
+    require_filter_ready: true # fail-closed until KF stages complete
+    fault_on_ready_drop: true  # prolonged DVL unlock etc. latches fault

@@ -27,6 +27,7 @@ import {
   DialogActions,
   Collapse,
   CircularProgress,
+  Tooltip,
 } from "@mui/material";
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import CloseIcon from "@mui/icons-material/Close";
@@ -36,6 +37,7 @@ import ChevronLeftIcon from "@mui/icons-material/ChevronLeft";
 import ChevronRightIcon from "@mui/icons-material/ChevronRight";
 import ExpandLessIcon from "@mui/icons-material/ExpandLess";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
+import RefreshIcon from "@mui/icons-material/Refresh";
 import ZoomInMapRoundedIcon from "@mui/icons-material/ZoomInMapRounded";
 import ZoomOutMapRoundedIcon from "@mui/icons-material/ZoomOutMapRounded";
 import WifiIcon from "@mui/icons-material/Wifi";
@@ -58,9 +60,9 @@ import { TerminalSplitPane } from "../components/TerminalSplitPane";
 import { SensorPlotsSection, type SensorPlotsSectionHandle } from "../components/SensorPlotsSection";
 import { Ping360ScanPanel } from "../components/Ping360ScanPanel";
 import { PathVisualizationPanel } from "../components/PathVisualizationPanel";
-import { NavigatePanel } from "../components/NavigatePanel";
-import { PerceptionPanel } from "../components/PerceptionPanel";
-import { SafetyPanel } from "../components/SafetyPanel";
+import { NavigatePanel, topicSet } from "../components/NavigatePanel";
+import { PerceptionPanel, PERCEPTION_INPUT_CHIPS } from "../components/PerceptionPanel";
+import { SafetyPanel, SAFETY_INPUT_CHIPS } from "../components/SafetyPanel";
 import { YoloDetectionOverlay } from "../components/YoloDetectionOverlay";
 import { MissionsPanel } from "../components/MissionsPanel";
 import { ThrusterTeleopPanel } from "../components/ThrusterTeleopPanel";
@@ -628,6 +630,10 @@ export default function App() {
   const [logCollapsed, setLogCollapsed] = useState(true);
   /** Collapse Front/Bottom camera column to a thin strip on the right. */
   const [camerasCollapsed, setCamerasCollapsed] = useState(false);
+  /** Collapse the left-panel Remote Control block (keeps teleop host mounted). */
+  const [teleopCollapsed, setTeleopCollapsed] = useState(true);
+  /** Bottom share of the left column for Remote Control when expanded. */
+  const [teleopFrac, setTeleopFrac] = useState(0.52);
   /** Dashboard columns: left | middle | right — defaults 25% / ~47% / 28%. */
   const [leftColFrac, setLeftColFrac] = useState(0.25);
   const [rightColFrac, setRightColFrac] = useState(0.28);
@@ -637,7 +643,9 @@ export default function App() {
   const [sensorPlotTabId, setSensorPlotTabId] = useState("sbg");
   const rightSplitRef = useRef<HTMLDivElement | null>(null);
   const mainSplitRef = useRef<HTMLDivElement | null>(null);
+  const leftSplitRef = useRef<HTMLDivElement | null>(null);
   const draggingLogRef = useRef(false);
+  const draggingTeleopRef = useRef(false);
   /** 1 = resize left|middle, 2 = resize middle|right */
   const draggingColRef = useRef<0 | 1 | 2>(0);
 
@@ -1142,6 +1150,10 @@ export default function App() {
     draggingLogRef.current = true;
   }
 
+  function onStartDragTeleop() {
+    draggingTeleopRef.current = true;
+  }
+
   function onStartDragCol(which: 1 | 2) {
     draggingColRef.current = which;
   }
@@ -1156,6 +1168,14 @@ export default function App() {
         const frac = 1 - y / r.height;
         const clamped = Math.max(0.12, Math.min(0.75, frac));
         setLogFrac(clamped);
+      }
+      if (draggingTeleopRef.current) {
+        const el = leftSplitRef.current;
+        if (!el) return;
+        const r = el.getBoundingClientRect();
+        const y = e.clientY - r.top;
+        const frac = 1 - y / r.height;
+        setTeleopFrac(Math.max(0.22, Math.min(0.78, frac)));
       }
       const which = draggingColRef.current;
       if (which) {
@@ -1180,6 +1200,7 @@ export default function App() {
     };
     const onUp = () => {
       draggingLogRef.current = false;
+      draggingTeleopRef.current = false;
       draggingColRef.current = 0;
     };
     window.addEventListener("mousemove", onMove);
@@ -3873,6 +3894,9 @@ export default function App() {
               rosbridgeReachable={rosbridgeReachable}
               controlLocked={teleopControlLocked}
               onArmedChange={setTeleopArmed}
+              collapsed={teleopCollapsed}
+              onHide={() => setTeleopCollapsed(true)}
+              onShow={() => setTeleopCollapsed(false)}
             />,
             teleopHostRef.current,
           )
@@ -4063,10 +4087,10 @@ export default function App() {
             flex: 1,
             display: "grid",
             gridTemplateColumns: maximizedCam
-              ? `${leftColFrac * 100}% 6px minmax(0, 1fr)`
+              ? `${leftColFrac * 100}% 3px minmax(0, 1fr)`
               : camerasCollapsed
-                ? `${leftColFrac * 100}% 6px minmax(0, 1fr) 36px`
-                : `${leftColFrac * 100}% 6px minmax(0, 1fr) 6px ${rightColFrac * 100}%`,
+                ? `${leftColFrac * 100}% 3px minmax(0, 1fr) 36px`
+                : `${leftColFrac * 100}% 3px minmax(0, 1fr) 3px ${rightColFrac * 100}%`,
             gap: 0,
             overflow: "hidden",
             minHeight: 0,
@@ -4074,10 +4098,19 @@ export default function App() {
           }}
         >
         {/* Left panel — Devices / Sensors / … + teleop */}
-        <Paper sx={{ minWidth: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
+        <Paper
+          ref={leftSplitRef}
+          sx={{
+            minWidth: 0,
+            display: "grid",
+            gridTemplateRows: teleopCollapsed
+              ? "minmax(0, 1fr) auto"
+              : `minmax(0, ${(1 - teleopFrac) * 100}%) 3px minmax(0, ${teleopFrac * 100}%)`,
+            overflow: "hidden",
+          }}
+        >
           <Box
             sx={{
-              flex: "0.95 1 0",
               minHeight: 0,
               display: "flex",
               flexDirection: "column",
@@ -4130,7 +4163,7 @@ export default function App() {
             </Box>
           ) : leftTab === 2 ? (
             <Box sx={{ p: 2, display: "flex", flexDirection: "column", gap: 1.5 }}>
-              <Box sx={{ display: "flex", gap: 1 }}>
+              <Box sx={{ display: "flex", gap: 1, alignItems: "center" }}>
                 <Button
                   size="small"
                   variant="contained"
@@ -4151,18 +4184,22 @@ export default function App() {
                 >
                   {sensorsBulkBusy ? "Stopping…" : "Deactivate All"}
                 </Button>
-                <Button
-                  size="small"
-                  variant="outlined"
-                  disabled={rosGraphLoading}
-                  onClick={() => {
-                    void refreshRosGraph({ showLoading: true });
-                    void fetchSensorStatus();
-                  }}
-                  sx={{ whiteSpace: "nowrap", py: 0.55, fontSize: 13, lineHeight: 1.3 }}
-                >
-                  {rosGraphLoading ? "Refreshing…" : "Refresh"}
-                </Button>
+                <Tooltip title="Refresh">
+                  <span>
+                    <IconButton
+                      size="small"
+                      aria-label="Refresh"
+                      disabled={rosGraphLoading}
+                      onClick={() => {
+                        void refreshRosGraph({ showLoading: true });
+                        void fetchSensorStatus();
+                      }}
+                      sx={{ color: "rgba(255,255,255,0.75)" }}
+                    >
+                      <RefreshIcon sx={{ fontSize: 20 }} />
+                    </IconButton>
+                  </span>
+                </Tooltip>
               </Box>
             </Box>
           ) : leftTab === 3 ? (
@@ -4867,7 +4904,24 @@ export default function App() {
           </Box>
           </Box>
 
-          <Box ref={attachTeleopHost} sx={{ flex: "1.05 1 0", minHeight: 0, overflow: "hidden" }} />
+          {!teleopCollapsed ? (
+            <Box
+              onMouseDown={onStartDragTeleop}
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="Resize remote control panel"
+              sx={{
+                cursor: "row-resize",
+                bgcolor: "rgba(255,255,255,0.55)",
+                "&:hover": { bgcolor: "rgba(255,255,255,0.75)" },
+                boxShadow: "0 0 0 1px rgba(255,255,255,0.35)",
+                flexShrink: 0,
+              }}
+            />
+          ) : null}
+
+          {/* Host stays mounted while collapsed so thrusters remain armed; header bar stays visible. */}
+          <Box ref={attachTeleopHost} sx={{ minHeight: 0, overflow: "hidden" }} />
         </Paper>
 
         <Box
@@ -5190,7 +5244,7 @@ export default function App() {
               flex: 1,
               overflow: "hidden",
               display: "grid",
-              gridTemplateRows: logCollapsed ? `calc(100% - 36px) 36px 0px` : `${(1 - logFrac) * 100}% 12px ${logFrac * 100}%`
+              gridTemplateRows: logCollapsed ? `calc(100% - 24px) 24px 0px` : `${(1 - logFrac) * 100}% 8px ${logFrac * 100}%`
             }}
           >
             <Box sx={{ flex: 1, minHeight: 0, overflow: "hidden", display: "flex", flexDirection: "column" }}>
@@ -6110,17 +6164,69 @@ export default function App() {
           )}
           {rightTab === 5 && (
             <Box sx={{ flex: 1, minHeight: 0, overflow: "auto", display: "flex", flexDirection: "column", gap: 1, p: 1 }}>
+              {(() => {
+                const available = topicSet(topics);
+                const chipSx = (ok: boolean) => ({
+                  px: 1.25,
+                  py: 0.5,
+                  borderRadius: 0.75,
+                  fontSize: 12,
+                  fontWeight: 700,
+                  letterSpacing: 0.4,
+                  color: "#fff",
+                  bgcolor: ok ? "success.main" : "error.main",
+                  minWidth: 56,
+                  textAlign: "center" as const,
+                });
+                // Dedupe by label so shared NAV/FS450 chips appear once.
+                const seen = new Set<string>();
+                const chips = [...SAFETY_INPUT_CHIPS, ...PERCEPTION_INPUT_CHIPS].filter((c) => {
+                  if (seen.has(c.label)) return false;
+                  seen.add(c.label);
+                  return true;
+                });
+                return (
+                  <Box
+                    sx={{
+                      display: "flex",
+                      gap: 1,
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      flexShrink: 0,
+                    }}
+                  >
+                    {chips.map((c) => (
+                      <Box key={c.label} title={c.topic} sx={chipSx(available.has(c.topic))}>
+                        {c.label}
+                      </Box>
+                    ))}
+                    <Box sx={{ flex: 1 }} />
+                    <Tooltip title="Refresh topics">
+                      <IconButton
+                        size="small"
+                        aria-label="Refresh topics"
+                        onClick={() => void refreshTopics({ logErrors: false })}
+                        sx={{ color: "rgba(255,255,255,0.75)" }}
+                      >
+                        <RefreshIcon sx={{ fontSize: 20 }} />
+                      </IconButton>
+                    </Tooltip>
+                  </Box>
+                );
+              })()}
               <SafetyPanel
                 apiFetch={apiFetch}
                 appendLog={appendLog}
                 topics={topics}
                 onRefreshTopics={() => refreshTopics({ logErrors: false })}
+                hideInputChips
               />
               <PerceptionPanel
                 apiFetch={apiFetch}
                 appendLog={appendLog}
                 topics={topics}
                 onRefreshTopics={() => refreshTopics({ logErrors: false })}
+                hideInputChips
               />
             </Box>
           )}
@@ -6166,30 +6272,45 @@ export default function App() {
             <Box
               onMouseDown={logCollapsed ? undefined : onStartDragLog}
               sx={{
-                cursor: "row-resize",
+                cursor: logCollapsed ? "default" : "row-resize",
                 bgcolor: "rgba(255,255,255,0.75)",
                 "&:hover": { bgcolor: "rgba(255,255,255,0.9)" },
                 boxShadow: "0 0 0 1px rgba(255,255,255,0.35)",
                 display: "flex",
                 justifyContent: "space-between",
                 alignItems: "center",
-                px: 0.75,
+                px: 0.5,
+                minHeight: 0,
               }}
             >
-              <Typography variant="caption" sx={{ fontWeight: 700, color: "rgba(0,0,0,0.87)", pl: 0.5 }}>
-                {logCollapsed ? "LOGS" : ""}
+              <Typography
+                variant="caption"
+                sx={{ fontWeight: 700, color: "rgba(0,0,0,0.87)", pl: 0.5, fontSize: 11, lineHeight: 1 }}
+              >
+                LOGS
               </Typography>
               <Button
                 size="small"
                 variant="text"
-                aria-label={logCollapsed ? "Unhide log panel" : "Hide log panel"}
+                aria-label={logCollapsed ? "Show log panel" : "Hide log panel"}
                 onClick={(e) => {
                   e.stopPropagation();
                   setLogCollapsed((v) => !v);
                 }}
-                sx={{ minWidth: 0, px: 0.75, py: 0, lineHeight: 1.2, fontSize: 11, color: "rgba(0,0,0,0.87)" }}
+                sx={{
+                  minWidth: 28,
+                  width: 28,
+                  height: 20,
+                  p: 0,
+                  color: "rgba(0,0,0,0.87)",
+                  "&:hover": { bgcolor: "rgba(0,0,0,0.08)" },
+                }}
               >
-                {logCollapsed ? "▲ Show" : "▼ Hide"}
+                {logCollapsed ? (
+                  <ExpandLessIcon sx={{ fontSize: 20, stroke: "currentColor", strokeWidth: 0.6 }} />
+                ) : (
+                  <ExpandMoreIcon sx={{ fontSize: 20, stroke: "currentColor", strokeWidth: 0.6 }} />
+                )}
               </Button>
             </Box>
 
@@ -6322,10 +6443,17 @@ export default function App() {
                 setMaximizedCam((m) => (m === "Front" || m === "Bottom" ? null : m));
                 setCamerasCollapsed(true);
               }}
-              startIcon={<ChevronRightIcon sx={{ fontSize: 16 }} />}
-              sx={{ minWidth: 0, px: 0.75, fontSize: 11 }}
+              sx={{
+                minWidth: 32,
+                width: 32,
+                height: 28,
+                p: 0,
+                color: "inherit",
+                opacity: 0.9,
+                "&:hover": { bgcolor: "rgba(255,255,255,0.08)" },
+              }}
             >
-              Hide
+              <ChevronRightIcon sx={{ fontSize: 22, stroke: "currentColor", strokeWidth: 0.6 }} />
             </Button>
           </Box>
           <Box

@@ -4,13 +4,23 @@ import {
   Box,
   Button,
   Chip,
+  Dialog,
+  DialogContent,
+  DialogTitle,
   Divider,
+  IconButton,
   Tab,
   Tabs,
   Tooltip,
   Typography,
 } from "@mui/material";
 import SportsEsportsIcon from "@mui/icons-material/SportsEsports";
+import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
+import ExpandLessIcon from "@mui/icons-material/ExpandLess";
+import HelpOutlineIcon from "@mui/icons-material/HelpOutline";
+import CloseIcon from "@mui/icons-material/Close";
+import ChevronLeftIcon from "@mui/icons-material/ChevronLeft";
+import ChevronRightIcon from "@mui/icons-material/ChevronRight";
 import ROSLIB from "roslib";
 import {
   adjustLightPwm,
@@ -634,8 +644,22 @@ export function ThrusterTeleopPanel(props: {
   controlLocked?: boolean;
   /** Reports keyboard / Xbox arm state so other tabs can show it. */
   onArmedChange?: (state: { keyboard: boolean; joy: boolean }) => void;
+  /** Collapse the remote-control pane in the dashboard (Hide). */
+  onHide?: () => void;
+  /** Expand again when the header bar is collapsed. */
+  onShow?: () => void;
+  /** When true, only the REMOTE CONTROL header bar stays visible. */
+  collapsed?: boolean;
 }) {
-  const { getRos, rosbridgeReachable, controlLocked = false, onArmedChange } = props;
+  const {
+    getRos,
+    rosbridgeReachable,
+    controlLocked = false,
+    onArmedChange,
+    onHide,
+    onShow,
+    collapsed = false,
+  } = props;
   const onArmedChangeRef = useRef(onArmedChange);
   onArmedChangeRef.current = onArmedChange;
   const topicRef = useRef<any | null>(null);
@@ -648,6 +672,8 @@ export function ThrusterTeleopPanel(props: {
   const lightPwmRef = useRef<[number, number]>([LIGHT_PWM_OFF, LIGHT_PWM_OFF]);
 
   const [tab, setTab] = useState<"keyboard" | "xbox">("keyboard");
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [helpTab, setHelpTab] = useState<"keyboard" | "xbox">("keyboard");
   const [armed, setArmed] = useState(false);
   const [pwm, setPwm] = useState<number[]>(neutralPwm());
   const [lightPwm, setLightPwm] = useState<[number, number]>([LIGHT_PWM_OFF, LIGHT_PWM_OFF]);
@@ -1160,7 +1186,7 @@ export function ThrusterTeleopPanel(props: {
       sx={{
         display: "flex",
         flexDirection: "column",
-        height: "100%",
+        height: collapsed ? "auto" : "100%",
         minHeight: 0,
         outline: "none",
         bgcolor: "transparent",
@@ -1184,6 +1210,19 @@ export function ThrusterTeleopPanel(props: {
         <Typography variant="subtitle2" sx={{ fontWeight: 700, letterSpacing: 0.6 }}>
           REMOTE CONTROL
         </Typography>
+        <Tooltip title="Keyboard & Xbox control maps">
+          <IconButton
+            size="small"
+            aria-label="Show control help"
+            onClick={() => {
+              setHelpTab(tab);
+              setHelpOpen(true);
+            }}
+            sx={{ color: "rgba(255,255,255,0.8)", p: 0.35 }}
+          >
+            <HelpOutlineIcon sx={{ fontSize: 18 }} />
+          </IconButton>
+        </Tooltip>
 
         <Box
           sx={{
@@ -1255,9 +1294,48 @@ export function ThrusterTeleopPanel(props: {
               />
             </Box>
           </Tooltip>
+          {collapsed && onShow ? (
+            <Button
+              size="small"
+              variant="text"
+              aria-label="Show remote control"
+              onClick={onShow}
+              sx={{
+                minWidth: 32,
+                width: 32,
+                height: 28,
+                p: 0,
+                ml: 0.25,
+                color: "rgba(255,255,255,0.95)",
+                "&:hover": { bgcolor: "rgba(255,255,255,0.08)" },
+              }}
+            >
+              <ExpandLessIcon sx={{ fontSize: 22, stroke: "currentColor", strokeWidth: 0.6 }} />
+            </Button>
+          ) : onHide ? (
+            <Button
+              size="small"
+              variant="text"
+              aria-label="Hide remote control"
+              onClick={onHide}
+              sx={{
+                minWidth: 32,
+                width: 32,
+                height: 28,
+                p: 0,
+                ml: 0.25,
+                color: "rgba(255,255,255,0.95)",
+                "&:hover": { bgcolor: "rgba(255,255,255,0.08)" },
+              }}
+            >
+              <ExpandMoreIcon sx={{ fontSize: 22, stroke: "currentColor", strokeWidth: 0.6 }} />
+            </Button>
+          ) : null}
         </Box>
       </Box>
 
+      {!collapsed && (
+      <>
       <Tabs
         value={tab}
         onChange={(_, v) => setTab(v)}
@@ -1370,13 +1448,13 @@ export function ThrusterTeleopPanel(props: {
         <Box
           sx={{
             px: 1.5,
-            pt: 1,
+            pt: 0.5,
             pb: 1.25,
             flex: 1,
             minHeight: 0,
             display: "flex",
             flexDirection: "column",
-            gap: 1.25,
+            gap: 1,
             overflow: "auto",
           }}
         >
@@ -1392,28 +1470,12 @@ export function ThrusterTeleopPanel(props: {
               {armed ? "DISARM" : "ARM"}
             </Button>
           </Box>
-          <Box sx={{ mt: "auto", display: "flex", justifyContent: "center", width: "100%" }}>
-            <KeyboardLayout
-              pressed={pressedKeys}
-              armed={armed}
-              lightFlPct={lightPwmToPercent(lightPwm[0])}
-              lightBlPct={lightPwmToPercent(lightPwm[1])}
-              onAxisDown={onMouseAxisDown}
-              onAxisUp={onMouseAxisUp}
-              onArmClick={toggleArm}
-              onNeutralClick={disarmAndNeutral}
-              onLightFlUp={() => adjustLight("fl", LIGHT_STEP_PERCENT)}
-              onLightFlDown={() => adjustLight("fl", -LIGHT_STEP_PERCENT)}
-              onLightBlUp={() => adjustLight("bl", LIGHT_STEP_PERCENT)}
-              onLightBlDown={() => adjustLight("bl", -LIGHT_STEP_PERCENT)}
-            />
-          </Box>
         </Box>
       ) : (
         <Box
           sx={{
             px: 1.5,
-            pt: 1,
+            pt: 0.5,
             pb: 1.25,
             flex: 1,
             minHeight: 0,
@@ -1430,10 +1492,7 @@ export function ThrusterTeleopPanel(props: {
           )}
           {!padPresent && (
             <Alert severity="warning" sx={{ py: 0.25 }}>
-              Controller not detected. Click this window, then press A/X on the pad.
-              If using the wireless dongle: disconnect Bluetooth pairing, sync the pad
-              to the dongle, confirm it appears in Windows “Game Controllers” (joy.cpl),
-              and quit Steam if it is running (Steam Input can hide pads from Electron).
+              Controller not detected.
             </Alert>
           )}
           {padPresent && browserPadLabel && (
@@ -1441,10 +1500,131 @@ export function ThrusterTeleopPanel(props: {
               Detected: {browserPadLabel}
             </Alert>
           )}
-
-          <XboxControllerMap />
         </Box>
       )}
+
+      </>
+      )}
+
+      <Dialog
+        open={helpOpen}
+        onClose={() => setHelpOpen(false)}
+        maxWidth="md"
+        fullWidth
+        PaperProps={{
+          sx: {
+            bgcolor: "#0e141c",
+            backgroundImage: "none",
+            border: "1px solid rgba(100, 181, 246, 0.22)",
+            borderRadius: 2.5,
+            boxShadow: "0 24px 64px rgba(0,0,0,0.55)",
+            overflow: "hidden",
+          },
+        }}
+      >
+        <DialogTitle
+          sx={{
+            display: "flex",
+            alignItems: "flex-start",
+            gap: 1,
+            pr: 1,
+            py: 1.5,
+            px: 2.5,
+            borderBottom: "1px solid rgba(255,255,255,0.08)",
+          }}
+        >
+          <Box sx={{ flex: 1, minWidth: 0 }}>
+            <Typography variant="subtitle1" sx={{ fontWeight: 800, letterSpacing: 0.3, lineHeight: 1.3 }}>
+              {helpTab === "keyboard" ? "Keyboard controls" : "Xbox controller"}
+            </Typography>
+            <Typography variant="caption" sx={{ display: "block", mt: 0.35, opacity: 0.55, lineHeight: 1.4 }}>
+              {helpTab === "keyboard"
+                ? "WASD surge/yaw · Q/E sway · R/F pitch · arrows heave/roll · Space arm · 0 neutral"
+                : "Left stick surge/yaw · right stick heave/roll · D-pad pitch/sway · X arm · B disarm"}
+            </Typography>
+          </Box>
+          <IconButton
+            size="small"
+            aria-label="Close help"
+            onClick={() => setHelpOpen(false)}
+            sx={{ color: "rgba(255,255,255,0.65)", mt: -0.25 }}
+          >
+            <CloseIcon fontSize="small" />
+          </IconButton>
+        </DialogTitle>
+        <DialogContent
+          sx={{
+            position: "relative",
+            px: 0,
+            pt: "0 !important",
+            pb: 0,
+            bgcolor: "#121820",
+            overflow: "hidden",
+          }}
+        >
+          <IconButton
+            aria-label={helpTab === "keyboard" ? "Show Xbox map" : "Show Teleop map"}
+            onClick={() => setHelpTab((v) => (v === "keyboard" ? "xbox" : "keyboard"))}
+            sx={{
+              position: "absolute",
+              left: 4,
+              top: "50%",
+              transform: "translateY(-50%)",
+              zIndex: 2,
+              color: "rgba(255,255,255,0.85)",
+              bgcolor: "rgba(0,0,0,0.35)",
+              "&:hover": { bgcolor: "rgba(0,0,0,0.55)" },
+            }}
+          >
+            <ChevronLeftIcon />
+          </IconButton>
+          <IconButton
+            aria-label={helpTab === "keyboard" ? "Show Xbox map" : "Show Teleop map"}
+            onClick={() => setHelpTab((v) => (v === "keyboard" ? "xbox" : "keyboard"))}
+            sx={{
+              position: "absolute",
+              right: 4,
+              top: "50%",
+              transform: "translateY(-50%)",
+              zIndex: 2,
+              color: "rgba(255,255,255,0.85)",
+              bgcolor: "rgba(0,0,0,0.35)",
+              "&:hover": { bgcolor: "rgba(0,0,0,0.55)" },
+            }}
+          >
+            <ChevronRightIcon />
+          </IconButton>
+          <Box
+            sx={{
+              px: 5.5,
+              py: 2.5,
+              display: "flex",
+              justifyContent: "center",
+              overflow: "auto",
+              maxHeight: "min(70vh, 560px)",
+            }}
+          >
+            {helpTab === "keyboard" ? (
+              <KeyboardLayout
+                pressed={pressedKeys}
+                armed={armed}
+                lightFlPct={lightPwmToPercent(lightPwm[0])}
+                lightBlPct={lightPwmToPercent(lightPwm[1])}
+                onAxisDown={onMouseAxisDown}
+                onAxisUp={onMouseAxisUp}
+                onArmClick={toggleArm}
+                onNeutralClick={disarmAndNeutral}
+                onLightFlUp={() => adjustLight("fl", LIGHT_STEP_PERCENT)}
+                onLightFlDown={() => adjustLight("fl", -LIGHT_STEP_PERCENT)}
+                onLightBlUp={() => adjustLight("bl", LIGHT_STEP_PERCENT)}
+                onLightBlDown={() => adjustLight("bl", -LIGHT_STEP_PERCENT)}
+              />
+            ) : (
+              <XboxControllerMap />
+            )}
+          </Box>
+        </DialogContent>
+      </Dialog>
     </Box>
   );
 }

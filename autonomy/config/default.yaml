@@ -1,0 +1,40 @@
+# Autonomy boot services (udev → sensors → nav → integrity → safety → control3d).
+agent_url: http://127.0.0.1:9123
+wait_agent_timeout_s: 180
+stage_delay_s: 1
+ensure_compose: true
+compose_file: .devcontainer/docker-compose.yml
+
+services:
+  udev: true
+
+  nav_sensors:
+    enabled: true
+    timeout_s: 90
+    # Arduino depth = bar30_ps
+    ids: dvl,sbg,ping2,bar30_ps
+
+  perception_sensors:
+    enabled: true
+    timeout_s: 120
+    ids: ping360,frontscan,bottomcam,frontcam
+
+  navigation:
+    enabled: true
+    timeout_s: 90
+
+  # Wait for navOk (filter ready + healthy odom), not just process up.
+  # Allow time for gyro bias, DVL lock, DR handshake, depth seed.
+  nav_integrity:
+    enabled: true
+    timeout_s: 180
+
+  # 5) FrontScan keep-out (auv_safety) — after perception sensors ON.
+  perception_safety:
+    enabled: true
+    timeout_s: 60
+
+  # 6) Wet 3D PID (after nav_ok + safety). Mutual exclusion with 2D control.
+  control3d:
+    enabled: true
+    timeout_s: 60

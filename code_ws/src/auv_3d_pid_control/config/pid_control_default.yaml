@@ -17,7 +17,8 @@ controller_pid:
     learn_hydro: true
     command_timeout_sec: 1.0
     xy_enable_topic: "/guidance/xy_enable"
-    safety_ok_topic: "/guidance/safety_ok"  # auv_safety; ANDed with xy_enable
+    safety_ok_topic: "/guidance/safety_ok"  # auv_safety FrontScan; XY hold while false
+    nav_ok_topic: "/guidance/nav_ok"        # auv_nav_integrity; neutral thrusters while false
     # Missions own XY arming via /guidance/xy_enable and desired approach_speed;
     # max_xy_speed is the controller's hard safety slew cap on pose references.
     max_xy_speed: 0.25         # hard NED pose-slide safety cap (m/s)

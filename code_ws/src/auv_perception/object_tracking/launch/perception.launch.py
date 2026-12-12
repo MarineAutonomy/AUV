@@ -6,7 +6,9 @@ from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-CAMERA_DETECTORS = ("hsv", "yolo", "both", "none")
+# agnostic = class-agnostic camera proposals (class_id=0), no YOLO required.
+# yolo = YOLO + agnostic (unknown + known). both = legacy hsv+yolo (also +agnostic).
+CAMERA_DETECTORS = ("hsv", "yolo", "both", "agnostic", "none")
 
 
 def _nodes(context):
@@ -35,6 +37,9 @@ def _nodes(context):
     if detector in ("yolo", "both"):
         # Missions may still switch active_model at run time; start always pins one.
         nodes.append(node("yolo_detector_node", {"active_model": camera_model}))
+    # Class-agnostic proposals whenever any camera path is active (not none).
+    if detector != "none":
+        nodes.append(node("agnostic_detector_node"))
     nodes.append(node("world_tracker_node"))
     return nodes
 
@@ -55,8 +60,8 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "camera_detector",
                 default_value="yolo",
-                description="Camera detector: yolo (default / GUI). "
-                "hsv | both | none remain for CLI/lab only.",
+                description="Camera detector: yolo (+ agnostic), agnostic (no model), "
+                "hsv | both | none for CLI/lab.",
             ),
             DeclareLaunchArgument(
                 "camera_model",

@@ -56,6 +56,9 @@ import {
   vehicleAgentPerceptionStart,
   vehicleAgentPerceptionStatus,
   vehicleAgentPerceptionStop,
+  vehicleAgentNavIntegrityStart,
+  vehicleAgentNavIntegrityStatus,
+  vehicleAgentNavIntegrityStop,
   vehicleAgentSafetyStart,
   vehicleAgentSafetyStatus,
   vehicleAgentSafetyStop,
@@ -3454,13 +3457,22 @@ const PERCEPTION_NEEDS_AGENT = {
   code: 1,
   stderr: "Vehicle agent not reachable. Perception is started through the vehicle agent; connect to the vehicle first.",
 };
-const PerceptionStartBody = z.object({
-  cameraDetector: z.enum(["yolo"]).default("yolo"),
-  cameraModel: z
-    .string()
-    .regex(/^[a-z][a-z0-9_]{0,31}$/, "cameraModel must be a registry name")
-    .min(1, "cameraModel is required"),
-});
+const PerceptionStartBody = z
+  .object({
+    cameraDetector: z.enum(["yolo", "agnostic"]).default("yolo"),
+    cameraModel: z.string().optional().default(""),
+  })
+  .superRefine((body, ctx) => {
+    if (body.cameraDetector === "yolo") {
+      if (!/^[a-z][a-z0-9_]{0,31}$/.test(body.cameraModel || "")) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["cameraModel"],
+          message: "cameraModel registry name required for yolo",
+        });
+      }
+    }
+  });
 
 app.get(
   "/api/perception/status",
@@ -3533,6 +3545,45 @@ app.post(
   asyncHandler(async (req, res) => {
     const via = await vehicleAgentSafetyStop(getTarget(req));
     if (!sendIfAgent(res, via)) res.status(503).json(SAFETY_NEEDS_AGENT);
+  })
+);
+
+// ── Nav integrity (odometry watchdog → /guidance/nav_ok; co-started with Nav) ──
+const NAV_INTEGRITY_NEEDS_AGENT = {
+  code: 1,
+  stderr:
+    "Vehicle agent not reachable. Nav integrity is started through the vehicle agent; connect to the vehicle first.",
+};
+
+app.get(
+  "/api/nav_integrity/status",
+  asyncHandler(async (req, res) => {
+    const via = await vehicleAgentNavIntegrityStatus(getTarget(req));
+    if (!sendIfAgent(res, via)) {
+      res.status(503).json({
+        ...NAV_INTEGRITY_NEEDS_AGENT,
+        navIntegrityRunning: false,
+        navOk: null,
+        reason: "",
+        latched: false,
+      });
+    }
+  })
+);
+
+app.post(
+  "/api/nav_integrity/start",
+  asyncHandler(async (req, res) => {
+    const via = await vehicleAgentNavIntegrityStart(getTarget(req));
+    if (!sendIfAgent(res, via)) res.status(503).json(NAV_INTEGRITY_NEEDS_AGENT);
+  })
+);
+
+app.post(
+  "/api/nav_integrity/stop",
+  asyncHandler(async (req, res) => {
+    const via = await vehicleAgentNavIntegrityStop(getTarget(req));
+    if (!sendIfAgent(res, via)) res.status(503).json(NAV_INTEGRITY_NEEDS_AGENT);
   })
 );
 

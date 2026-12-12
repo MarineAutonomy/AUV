@@ -9,14 +9,19 @@ type Props = {
   onRefreshTopics?: () => Promise<unknown> | void;
 };
 
-const INPUT_CHIPS: Array<{ id: string; label: string; topic: string }> = [
+export const SAFETY_INPUT_CHIPS: Array<{ id: string; label: string; topic: string }> = [
   { id: "nav", label: "NAV", topic: "/navigation/odometry" },
   { id: "frontscan", label: "FS450", topic: "/frontscan450/range" },
 ];
 
 const POLL_MS = 3000;
 
-export function SafetyPanel({ apiFetch, appendLog, topics, onRefreshTopics }: Props) {
+type SafetyPanelProps = Props & {
+  /** When true, parent renders the NAV/FS450 chips above this panel. */
+  hideInputChips?: boolean;
+};
+
+export function SafetyPanel({ apiFetch, appendLog, topics, onRefreshTopics, hideInputChips }: SafetyPanelProps) {
   const [running, setRunning] = useState<boolean | null>(null);
   const [statusError, setStatusError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -24,11 +29,10 @@ export function SafetyPanel({ apiFetch, appendLog, topics, onRefreshTopics }: Pr
   const availableTopics = useMemo(() => topicSet(topics), [topics]);
   const inputOk = useMemo(() => {
     const ok: Record<string, boolean> = {};
-    for (const c of INPUT_CHIPS) ok[c.id] = availableTopics.has(c.topic);
+    for (const c of SAFETY_INPUT_CHIPS) ok[c.id] = availableTopics.has(c.topic);
     return ok;
   }, [availableTopics]);
-  const missing = INPUT_CHIPS.filter((c) => !inputOk[c.id]).map((c) => c.label);
-  const startBlocked = missing.length > 0;
+  const startBlocked = SAFETY_INPUT_CHIPS.some((c) => !inputOk[c.id]);
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -120,28 +124,31 @@ export function SafetyPanel({ apiFetch, appendLog, topics, onRefreshTopics }: Pr
         />
       </Box>
       {statusError && <Alert severity="warning">{statusError}</Alert>}
+      {!hideInputChips && (
+        <Box sx={{ display: "flex", gap: 1, alignItems: "center", flexWrap: "wrap" }}>
+          {SAFETY_INPUT_CHIPS.map((c) => (
+            <Box
+              key={c.id}
+              title={c.topic}
+              sx={{
+                px: 1.25,
+                py: 0.5,
+                borderRadius: 0.75,
+                fontSize: 12,
+                fontWeight: 700,
+                letterSpacing: 0.4,
+                color: "#fff",
+                bgcolor: inputOk[c.id] ? "success.main" : "error.main",
+                minWidth: 56,
+                textAlign: "center",
+              }}
+            >
+              {c.label}
+            </Box>
+          ))}
+        </Box>
+      )}
       <Box sx={{ display: "flex", gap: 1, alignItems: "center", flexWrap: "wrap" }}>
-        {INPUT_CHIPS.map((c) => (
-          <Box
-            key={c.id}
-            title={c.topic}
-            sx={{
-              px: 1.25,
-              py: 0.5,
-              borderRadius: 0.75,
-              fontSize: 12,
-              fontWeight: 700,
-              letterSpacing: 0.4,
-              color: "#fff",
-              bgcolor: inputOk[c.id] ? "success.main" : "error.main",
-              minWidth: 56,
-              textAlign: "center",
-            }}
-          >
-            {c.label}
-          </Box>
-        ))}
-        <Box sx={{ flex: 1 }} />
         <Button
           variant="contained"
           color="success"

@@ -683,6 +683,10 @@ def nav_start(mode: str, bag_name: Optional[str] = None) -> Dict[str, Any]:
     # Do not rely on a separate imu_enu_to_ned process (entry-point often missing
     # on vehicle installs; process probes were false-positive).
     if process_running("navigation_node"):
+        try:
+            nav_integrity_start()
+        except Exception:
+            pass
         return {
             "code": 0,
             "skipped": True,
@@ -705,6 +709,17 @@ def nav_start(mode: str, bag_name: Optional[str] = None) -> Dict[str, Any]:
             "navigation_node did not stay running after start "
             "(check container logs/terminal and vessel config path)."
         )
+    # Integrity watchdog rides with navigation (GUI Start Nav / autonomy).
+    try:
+        nav_integrity_start()
+    except Exception as e:
+        # Nav is up; surface integrity failure without undoing nav start.
+        return {
+            "code": 0,
+            "mode": mode,
+            "via": "vehicle-agent",
+            "navIntegrityWarning": str(e),
+        }
     return {"code": 0, "mode": mode, "via": "vehicle-agent"}
 
 
@@ -714,17 +729,19 @@ def nav_stop() -> Dict[str, Any]:
     stop_pattern("navigation_node")
     # Legacy separate converter (if an older agent left one running).
     stop_pattern("imu_enu_to_ned")
+    nav_integrity_stop()
     _bag_active_run = None
     return {"code": 0, "stopped": True, "via": "vehicle-agent"}
 
 
-# ── Perception (always-on YOLO camera + sonar/frontscan fusion; Start requires a registry model) ─
-# HTTP Start only accepts yolo. CLI may still use camera_detector:=hsv|both|none for lab.
-PERCEPTION_API_DETECTORS = ("yolo",)
+# ── Perception (sonar/frontscan + camera proposals; YOLO optional for named classes) ─
+# GUI/agent: yolo (needs model; also starts agnostic) | agnostic (no model, class_id=0).
+PERCEPTION_API_DETECTORS = ("yolo", "agnostic")
 PERCEPTION_PATTERN = "perception.launch.py|auv_perception/lib/auv_perception"
 PERCEPTION_NODES = (
     "ping360_processor_node",
     "frontscan_processor_node",
+    "agnostic_detector_node",
     "vision_detector_node",
     "yolo_detector_node",
     "world_tracker_node",
@@ -752,10 +769,14 @@ def perception_start(body: Dict[str, Any]) -> Dict[str, Any]:
             f"cameraDetector must be one of {PERCEPTION_API_DETECTORS} "
             "(HSV/both/none are CLI-only; use ros2 launch for lab)"
         )
-    if not model:
-        raise ValueError("cameraModel is required (a name from vehicle_data/models/registry.yaml)")
-    if not _MODEL_NAME_RE.match(model):
-        raise ValueError("cameraModel must be a registry name (lower case letters, digits, '_')")
+    if detector == "yolo":
+        if not model:
+            raise ValueError("cameraModel is required for yolo (registry name)")
+        if not _MODEL_NAME_RE.match(model):
+            raise ValueError("cameraModel must be a registry name (lower case letters, digits, '_')")
+    else:
+        # agnostic: ignore model; unknown-object proposals only
+        model = ""
     if process_running(PERCEPTION_PATTERN):
         return {
             "code": 0,
@@ -763,7 +784,10 @@ def perception_start(body: Dict[str, Any]) -> Dict[str, Any]:
             "stdout": "perception: already running (skipped start; stop it first to change the model)\n",
             "via": "vehicle-agent",
         }
-    args = f"camera_detector:={detector} camera_model:={model}"
+    if detector == "yolo":
+        args = f"camera_detector:=yolo camera_model:={model}"
+    else:
+        args = "camera_detector:=agnostic"
     params_file = perception_params_path()
     if os.path.isfile(params_file):
         # The file the GUI edits, so saved geometry applies even if the package is not symlink-installed.
@@ -771,7 +795,7 @@ def perception_start(body: Dict[str, Any]) -> Dict[str, Any]:
     start_detached(f"ros2 launch auv_perception perception.launch.py {args} > {PERCEPTION_LOG} 2>&1")
     if not wait_running(PERCEPTION_PATTERN):
         raise RuntimeError(f"perception did not start (see {PERCEPTION_LOG} in the container)")
-    return {"code": 0, "cameraDetector": detector, "cameraModel": model, "via": "vehicle-agent"}
+    return {"code": 0, "cameraDetector": detector, "cameraModel": model or None, "via": "vehicle-agent"}
 
 
 def perception_stop() -> Dict[str, Any]:
@@ -820,6 +844,81 @@ def safety_start() -> Dict[str, Any]:
 
 def safety_stop() -> Dict[str, Any]:
     stop_pattern(SAFETY_PATTERN)
+    return {"code": 0, "stopped": True, "via": "vehicle-agent"}
+
+
+# ── Navigation integrity (odometry watchdog → /guidance/nav_ok) ────────────────
+NAV_INTEGRITY_PATTERN = "nav_integrity.launch.py|auv_nav_integrity/lib/auv_nav_integrity|nav_integrity_node"
+NAV_INTEGRITY_LOG = "/tmp/mav_nav_integrity.log"
+
+
+def nav_integrity_params_path() -> str:
+    return _path(
+        "code_ws", "src", "auv_nav_integrity", "config", "nav_integrity_default.yaml"
+    )
+
+
+def nav_integrity_status() -> Dict[str, Any]:
+    running = process_running(NAV_INTEGRITY_PATTERN)
+    nav_ok: Optional[bool] = None
+    reason = ""
+    latched = False
+    filter_ready: Optional[bool] = None
+    state_path = _path("autonomy", "state", "nav_ok_live.json")
+    if running and os.path.isfile(state_path):
+        try:
+            with open(state_path, encoding="utf-8") as f:
+                j = json.load(f)
+            if isinstance(j, dict) and "nav_ok" in j:
+                nav_ok = bool(j.get("nav_ok"))
+                reason = str(j.get("reason") or "")
+                latched = bool(j.get("latched"))
+                fr = j.get("filter_ready")
+                if isinstance(fr, bool):
+                    filter_ready = fr
+        except Exception:
+            pass
+    return {
+        "navIntegrityRunning": running,
+        "navOk": nav_ok,
+        "reason": reason,
+        "latched": latched,
+        "filterReady": filter_ready,
+        "log": NAV_INTEGRITY_LOG,
+        "via": "vehicle-agent",
+    }
+
+
+def nav_integrity_start() -> Dict[str, Any]:
+    if process_running(NAV_INTEGRITY_PATTERN):
+        return {
+            "code": 0,
+            "skipped": True,
+            "stdout": "nav_integrity: already running\n",
+            "via": "vehicle-agent",
+        }
+    args = ""
+    params_file = nav_integrity_params_path()
+    if os.path.isfile(params_file):
+        args = f"params_file:={params_file}"
+    start_detached(
+        f"ros2 launch auv_nav_integrity nav_integrity.launch.py {args} > {NAV_INTEGRITY_LOG} 2>&1".strip()
+    )
+    if not wait_running(NAV_INTEGRITY_PATTERN):
+        raise RuntimeError(
+            f"nav_integrity did not start (see {NAV_INTEGRITY_LOG} in the container)"
+        )
+    return {"code": 0, "via": "vehicle-agent"}
+
+
+def nav_integrity_stop() -> Dict[str, Any]:
+    stop_pattern(NAV_INTEGRITY_PATTERN)
+    state_path = _path("autonomy", "state", "nav_ok_live.json")
+    try:
+        if os.path.isfile(state_path):
+            os.remove(state_path)
+    except OSError:
+        pass
     return {"code": 0, "stopped": True, "via": "vehicle-agent"}
 
 
@@ -1864,6 +1963,8 @@ def handle_get(path: str) -> Optional[Tuple[int, Dict[str, Any]]]:
         return 200, perception_geometry_get()
     if path == "/safety/status":
         return 200, safety_status()
+    if path == "/nav_integrity/status":
+        return 200, nav_integrity_status()
     m_cal = re.match(r"^/sensors/calibration/(frontcam|bottomcam)/(\d+)x(\d+)$", path)
     if m_cal:
         try:
@@ -1925,6 +2026,10 @@ def handle_post(path: str, body: Dict[str, Any]) -> Optional[Tuple[int, Dict[str
             return 200, safety_start()
         if path == "/safety/stop":
             return 200, safety_stop()
+        if path == "/nav_integrity/start":
+            return 200, nav_integrity_start()
+        if path == "/nav_integrity/stop":
+            return 200, nav_integrity_stop()
         m_cal = re.match(r"^/sensors/calibration/(frontcam|bottomcam)/(\d+)x(\d+)$", path)
         if m_cal:
             return 200, camera_calibration_set(m_cal.group(1), int(m_cal.group(2)), int(m_cal.group(3)), body)

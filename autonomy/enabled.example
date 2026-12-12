@@ -1,0 +1,6 @@
+# Copy or rename this file to `enabled` to arm boot autonomy:
+#   cp autonomy/enabled.example autonomy/enabled
+#   # or: touch autonomy/enabled
+#
+# Dry dock / stand: remove or rename `autonomy/enabled` so systemd does nothing.
+# Wet deploy: create `autonomy/enabled` before sealing the vehicle.

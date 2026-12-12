@@ -47,6 +47,7 @@ class HeadingSpeedController(Node):
         self.declare_parameter("reference_topic", "/guidance/reference")
         self.declare_parameter("pose_reference_topic", "/guidance/pose_reference")
         self.declare_parameter("safety_ok_topic", "/guidance/safety_ok")
+        self.declare_parameter("nav_ok_topic", "/guidance/nav_ok")
         self.declare_parameter("cmd_topic", "/control/cmd_vel")
         self.declare_parameter("command_timeout_sec", 1.0)
 
@@ -100,12 +101,15 @@ class HeadingSpeedController(Node):
         self._last_t = self.get_clock().now()
         self._safety_ok = True
         self._safety_seen = False
+        self._nav_ok = True
+        self._nav_ok_seen = False
         self._safety_hold_xy: Optional[Tuple[float, float]] = None
 
         odom_topic = str(self.get_parameter("odom_topic").value)
         reference_topic = str(self.get_parameter("reference_topic").value)
         pose_topic = str(self.get_parameter("pose_reference_topic").value)
         safety_topic = str(self.get_parameter("safety_ok_topic").value)
+        nav_ok_topic = str(self.get_parameter("nav_ok_topic").value)
         cmd_topic = str(self.get_parameter("cmd_topic").value)
 
         self._cmd_pub = self.create_publisher(Twist, cmd_topic, 10)
@@ -117,12 +121,13 @@ class HeadingSpeedController(Node):
             Float64MultiArray, pose_topic, self._on_pose_reference, 10
         )
         self.create_subscription(Bool, safety_topic, self._on_safety_ok, 10)
+        self.create_subscription(Bool, nav_ok_topic, self._on_nav_ok, 10)
         self.create_timer(0.05, self._on_timer)
 
         self.get_logger().info(
             f"heading_speed_controller (2D) | odom={odom_topic} "
             f"vel_ref={reference_topic} pose_ref={pose_topic} "
-            f"safety={safety_topic} cmd={cmd_topic}"
+            f"safety={safety_topic} nav_ok={nav_ok_topic} cmd={cmd_topic}"
         )
 
     def _on_odom(self, msg: Odometry) -> None:
@@ -164,6 +169,10 @@ class HeadingSpeedController(Node):
     def _on_safety_ok(self, msg: Bool) -> None:
         self._safety_ok = bool(msg.data)
         self._safety_seen = True
+
+    def _on_nav_ok(self, msg: Bool) -> None:
+        self._nav_ok = bool(msg.data)
+        self._nav_ok_seen = True
 
     def _publish_zero(self) -> None:
         self._cmd_pub.publish(Twist())
@@ -277,6 +286,12 @@ class HeadingSpeedController(Node):
         vel_ok = self._have_vel_ref and vel_age <= timeout
 
         if not pose_ok and not vel_ok:
+            self._xy_cmd = None
+            self._publish_zero()
+            return
+
+        # Nav integrity fault: odometry untrusted → zero cmd (not XY hold).
+        if self._nav_ok_seen and not self._nav_ok:
             self._xy_cmd = None
             self._publish_zero()
             return

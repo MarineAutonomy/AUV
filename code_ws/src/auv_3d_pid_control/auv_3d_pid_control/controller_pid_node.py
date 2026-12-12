@@ -7,7 +7,8 @@ Inputs:
   - /guidance/pose_reference   [x_d, y_d, z_d, phi, theta, psi] (pose mode: SK / dwell)
   - /guidance/reference        [u_d, v_d, psi_d]  (speed mode: LOS / ILOS, as 2D)
   - /guidance/xy_enable        Bool — arm XY (mission sets after depth gate)
-  - /guidance/safety_ok        Bool — always-on keep-out (auv_safety); ANDed with xy_enable
+  - /guidance/safety_ok        Bool — FrontScan keep-out (auv_safety); XY hold while false
+  - /guidance/nav_ok           Bool — nav integrity (auv_nav_integrity); neutral thrusters while false
 
 Depth is regulated HERE (kp_z on z error) in every mode; missions publish z_d, not w_d.
 XY mode, same rule as the 2D controller: fresh pose_reference wins, else a fresh
@@ -17,6 +18,9 @@ Safety (auv_safety /guidance/safety_ok):
   - After that: sticky last value (no timeout reopen if the node dies mid-inhibit).
   - While blocked: latch current XY and pose-hold there so mission refs cannot walk
     ahead (2D and 3D missions share this controller-side contract).
+Nav integrity (/guidance/nav_ok):
+  - Until the first message: fail-open.
+  - After that: sticky. While false: force neutral thrusters (odom untrusted — no XY hold).
 """
 
 from __future__ import annotations
@@ -66,6 +70,7 @@ class ControllerPidNode(Node):
         self.declare_parameter("pose_reference_topic", "/guidance/pose_reference")
         self.declare_parameter("xy_enable_topic", "/guidance/xy_enable")
         self.declare_parameter("safety_ok_topic", "/guidance/safety_ok")
+        self.declare_parameter("nav_ok_topic", "/guidance/nav_ok")
         self.declare_parameter("reference_topic", "/guidance/reference")
         self.declare_parameter("thruster_topic", "/auv/thruster_cmd")
         self.declare_parameter("axis_cmd_topic", "/control/axis_cmd")
@@ -137,6 +142,8 @@ class ControllerPidNode(Node):
         self._xy_enable = False
         self._safety_ok = True  # fail-open until auv_safety publishes once
         self._safety_seen = False
+        self._nav_ok = True  # fail-open until auv_nav_integrity publishes once
+        self._nav_ok_seen = False
         self._safety_hold_xy: Optional[tuple[float, float]] = None
         self._psi_hold: Optional[float] = None
         self._depth_t: Optional[Time] = None
@@ -179,6 +186,12 @@ class ControllerPidNode(Node):
             Bool,
             str(self.get_parameter("safety_ok_topic").value),
             self._on_safety_ok,
+            10,
+        )
+        self.create_subscription(
+            Bool,
+            str(self.get_parameter("nav_ok_topic").value),
+            self._on_nav_ok,
             10,
         )
         self.create_subscription(
@@ -315,6 +328,10 @@ class ControllerPidNode(Node):
         self._safety_seen = True
         self._safety_ok_t = self.get_clock().now()
 
+    def _on_nav_ok(self, msg: Bool) -> None:
+        self._nav_ok = bool(msg.data)
+        self._nav_ok_seen = True
+
     def _fresh(self, t: Optional[Time], now: Time, timeout: float) -> bool:
         return t is not None and (now - t).nanoseconds * 1e-9 <= timeout
 
@@ -331,6 +348,11 @@ class ControllerPidNode(Node):
 
     def _on_timer(self) -> None:
         if self._state is None:
+            return
+        # Nav integrity fault: odometry untrusted → full neutral (not XY hold).
+        if self._nav_ok_seen and not self._nav_ok:
+            self._set_mode("nav-fault")
+            self._publish_neutral()
             return
         timeout = float(self.get_parameter("command_timeout_sec").value)
         now = self.get_clock().now()

@@ -1,0 +1,26 @@
+[Unit]
+Description=AUV autonomy boot (udev → sensors → nav → integrity → safety → control3d)
+Documentation=file:///home/aatmaj/AUV/autonomy/README.md
+After=network-online.target docker.service
+Wants=network-online.target docker.service
+# Arm by creating this file (see autonomy/enabled.example). Absent → unit is skipped.
+ConditionPathExists=/home/aatmaj/AUV/autonomy/enabled
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=aatmaj
+Group=aatmaj
+WorkingDirectory=/home/aatmaj/AUV
+Environment=AUTONOMY_CONFIG=/home/aatmaj/AUV/autonomy/config/default.yaml
+# docker.sock access for optional compose nudge
+SupplementaryGroups=docker
+ExecStart=/home/aatmaj/AUV/autonomy/bin/run.sh
+# One-shot only; ROS stays under vehicle_agent / compose.
+Restart=no
+TimeoutStartSec=600
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

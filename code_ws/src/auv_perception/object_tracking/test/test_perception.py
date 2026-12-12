@@ -723,3 +723,105 @@ def test_yolo_image_msg_to_bgr_handles_rgb_bgr_and_row_padding():
     assert same[0, 0, 0] == 200
     assert image_msg_to_bgr(rgb.tobytes(), 3, 2, 9, "mono8") is None
     assert image_msg_to_bgr(rgb.tobytes()[:5], 3, 2, 9, "rgb8") is None
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_agnostic_detector_finds_unknown_blob(backend):
+    from auv_perception.agnostic import AgnosticConfig, detect_agnostic_targets_rgb8
+
+    w, h = 640, 480
+    img = np.full((h, w, 3), (40, 90, 110), dtype=np.uint8)  # flat water
+    # Dark unknown object mid-frame (no YOLO class):
+    img[180:300, 280:360] = (15, 25, 30)
+    dets = detect_agnostic_targets_rgb8(
+        img.tobytes(),
+        w,
+        h,
+        stamp=1.0,
+        cfg=AgnosticConfig(min_area_px=200, contrast_thresh=18.0),
+        backend=backend,
+    )
+    assert dets, "expected at least one class-agnostic detection"
+    assert all(d.class_id == 0 for d in dets)
+    best = max(dets, key=lambda d: d.confidence)
+    assert abs(best.u_center_px - 320.0) < 40.0
+    assert abs(best.v_center_px - 240.0) < 50.0
+
+
+def test_sim_unknown_object_sonar_agnostic_cam_frontscan_agree():
+    """Offline simulation: Ping360 seeds unknown track; agnostic cam confirms; FrontScan ranges."""
+    from auv_perception.agnostic import AgnosticConfig, detect_agnostic_targets_rgb8
+
+    buf = PoseHistoryBuffer()
+    cam_cfg = CameraConfig(
+        extrinsics=SensorExtrinsics(dx=0.35, dz=0.05),
+        intrinsics=CameraIntrinsics(calib_width=640, calib_height=480, fx=560.0, fy=560.0),
+    )
+    proj = CameraProjector(cam_cfg)
+    fs_proc = FrontScanProcessor(FrontScanConfig())
+    tracker = WorldObjectTracker(WorldTrackerConfig(nominal_depth_m=1.0))
+
+    true_obj = (5.0, 0.2, 1.2)  # NED unknown object ahead
+    for k in range(20):
+        t = 30.0 + 0.05 * k
+        buf.push(TimedPose(t=t, x=0.0, y=0.0, z=1.0, roll=0.0, pitch=0.0, yaw=0.0))
+
+    # 1) Ping360 unclassified cluster near true object:
+    tracker.update_sonar_clusters(
+        30.2,
+        [
+            SonarCluster(
+                n=5.15, e=0.05, d=1.0, radius_m=0.18, hits=5, mean_intensity=200.0, weight=100.0
+            )
+        ],
+    )
+    assert len(tracker.tracks) == 1
+    assert tracker.tracks[0].class_id == 0
+
+    # 2) Synthetic front image with a dark blob at the projected pixel (no YOLO):
+    w, h = 640, 480
+    img = np.full((h, w, 3), (35, 80, 100), dtype=np.uint8)
+    p = buf.at(30.4)
+    assert p is not None
+    u, v = _project_pt(p, cam_cfg, true_obj, w, h)
+    u_i, v_i = int(round(u)), int(round(v))
+    img[max(0, v_i - 35) : min(h, v_i + 35), max(0, u_i - 28) : min(w, u_i + 28)] = (12, 18, 22)
+
+    dets = detect_agnostic_targets_rgb8(
+        img.tobytes(),
+        w,
+        h,
+        stamp=30.4,
+        cfg=AgnosticConfig(min_area_px=180, contrast_thresh=16.0),
+        backend="numpy",
+    )
+    assert dets
+    assert dets[0].class_id == 0
+    ray = proj.project(dets[0], buf)
+    assert ray is not None
+    updated = tracker.update_camera_ray(ray, proj)
+    assert updated is not None
+    assert updated.class_id == 0  # stays unknown (no YOLO promotion)
+    assert updated.camera_hits >= 1
+
+    # 3) Nose-on FrontScan:
+    aim_yaw = math.atan2(true_obj[1] - 0.0, true_obj[0] - 0.0)
+    p_aim = TimedPose(30.6, 0.0, 0.0, 1.2, 0.0, 0.0, aim_yaw)
+    true_fs_r = math.hypot(
+        true_obj[0] - 0.35 * math.cos(aim_yaw),
+        true_obj[1] - 0.35 * math.sin(aim_yaw),
+    )
+    prof = [-45.0] * 500
+    bin_idx = int(round((true_fs_r / 5.0) * 500))
+    bin_idx = max(0, min(499, bin_idx))
+    prof[bin_idx] = -12.0
+    feat = fs_proc.process_profile(30.6, 0, 5000, prof)
+    assert feat is not None
+    tracker.update_frontscan(feat, p_aim, SensorExtrinsics(dx=0.35))
+
+    tr = tracker.best_track(class_id=0)
+    assert tr is not None
+    assert tr.sonar_hits >= 1 and tr.camera_hits >= 1 and tr.frontscan_hits >= 1
+    assert abs(tr.n - true_obj[0]) < 0.35
+    assert abs(tr.e - true_obj[1]) < 0.35
+    assert tr.confidence > 0.35

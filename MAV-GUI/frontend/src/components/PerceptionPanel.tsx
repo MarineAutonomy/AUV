@@ -24,10 +24,12 @@ type Props = {
   /** Live ROS topic names (with or without leading /). */
   topics: string[];
   onRefreshTopics?: () => Promise<unknown> | void;
+  /** When true, parent renders the input chips above Safety. */
+  hideInputChips?: boolean;
 };
 
 /** Perception inputs: green when the topic is live (same convention as the Navigation tab). All four are required to start. */
-const INPUT_CHIPS: Array<{ id: string; label: string; topic: string }> = [
+export const PERCEPTION_INPUT_CHIPS: Array<{ id: string; label: string; topic: string }> = [
   { id: "nav", label: "NAV", topic: "/navigation/odometry" },
   { id: "ping360", label: "PING360", topic: "/scan_echo" },
   { id: "frontscan", label: "FS450", topic: "/frontscan450/range" },
@@ -86,7 +88,7 @@ const GEOMETRY_ROWS: Array<{ name: string; keys: Array<string | null> }> = [
 const POLL_STATUS_MS = 3000;
 const POLL_MODELS_MS = 6000;
 
-export function PerceptionPanel({ apiFetch, appendLog, topics, onRefreshTopics }: Props) {
+export function PerceptionPanel({ apiFetch, appendLog, topics, onRefreshTopics, hideInputChips }: Props) {
   const [status, setStatus] = useState<PerceptionStatus | null>(null);
   const [statusError, setStatusError] = useState<string>("");
   const [models, setModels] = useState<ModelsResponse | null>(null);
@@ -101,13 +103,15 @@ export function PerceptionPanel({ apiFetch, appendLog, topics, onRefreshTopics }
   const availableTopics = useMemo(() => topicSet(topics), [topics]);
   const inputOk = useMemo(() => {
     const ok: Record<string, boolean> = {};
-    for (const c of INPUT_CHIPS) ok[c.id] = availableTopics.has(c.topic);
+    for (const c of PERCEPTION_INPUT_CHIPS) ok[c.id] = availableTopics.has(c.topic);
     return ok;
   }, [availableTopics]);
-  // Start needs live inputs + a YOLO model. Missing inputs: disable Start only (chips show red).
-  const inputsReady = INPUT_CHIPS.every((c) => inputOk[c.id]);
-  const startBlocked = !inputsReady || !startModel;
-  const startHint = !startModel ? "Choose a YOLO model before starting." : "";
+  // Start needs live inputs. YOLO model optional: without it we start agnostic (class_id=0) proposals.
+  const inputsReady = PERCEPTION_INPUT_CHIPS.every((c) => inputOk[c.id]);
+  const startBlocked = !inputsReady;
+  const startHint = !startModel
+    ? "No YOLO model — Start uses agnostic camera proposals (unknown objects)."
+    : "";
 
   // App passes a new callback every render; keep it in a ref so polling is set up once.
   const refreshTopicsRef = useRef(onRefreshTopics);
@@ -257,19 +261,19 @@ export function PerceptionPanel({ apiFetch, appendLog, topics, onRefreshTopics }
   }
 
   async function startPerception() {
-    if (!startModel) {
-      appendLog("[perception] choose a YOLO model before starting\n\n");
-      return;
-    }
     setBusy("start");
     try {
-      const res = await post("/api/perception/start", {
-        cameraDetector: "yolo",
-        cameraModel: startModel,
-      });
+      const useYolo = !!startModel;
+      const res = await post("/api/perception/start", useYolo
+        ? { cameraDetector: "yolo", cameraModel: startModel }
+        : { cameraDetector: "agnostic" });
       if (!res.ok) appendLog(`[perception] start failed: ${res.detail}\n\n`);
       else if (res.skipped) appendLog(`[perception] ${res.detail.trim()}\n\n`);
-      else appendLog(`[perception] started (yolo model: ${startModel})\n\n`);
+      else if (useYolo) {
+        appendLog(`[perception] started (yolo: ${startModel} + agnostic unknowns)\n\n`);
+      } else {
+        appendLog("[perception] started (agnostic unknowns — no YOLO model)\n\n");
+      }
     } catch (e) {
       appendLog(`[perception] error: ${String(e)}\n\n`);
     } finally {
@@ -349,32 +353,34 @@ export function PerceptionPanel({ apiFetch, appendLog, topics, onRefreshTopics }
 
       {statusError && <Alert severity="warning">{statusError}</Alert>}
 
-      <Box sx={{ display: "flex", gap: 1, alignItems: "center", flexWrap: "wrap" }}>
-        {INPUT_CHIPS.map((c) => (
-          <Box
-            key={c.id}
-            title={c.topic}
-            sx={{
-              px: 1.25,
-              py: 0.5,
-              borderRadius: 0.75,
-              fontSize: 12,
-              fontWeight: 700,
-              letterSpacing: 0.4,
-              color: "#fff",
-              bgcolor: inputOk[c.id] ? "success.main" : "error.main",
-              minWidth: 56,
-              textAlign: "center",
-            }}
-          >
-            {c.label}
-          </Box>
-        ))}
-        <Box sx={{ flex: 1 }} />
-        <Button size="small" variant="outlined" disabled={topicsRefreshing} onClick={() => void refreshTopicList()}>
-          {topicsRefreshing ? "Refreshing…" : "Refresh topics"}
-        </Button>
-      </Box>
+      {!hideInputChips && (
+        <Box sx={{ display: "flex", gap: 1, alignItems: "center", flexWrap: "wrap" }}>
+          {PERCEPTION_INPUT_CHIPS.map((c) => (
+            <Box
+              key={c.id}
+              title={c.topic}
+              sx={{
+                px: 1.25,
+                py: 0.5,
+                borderRadius: 0.75,
+                fontSize: 12,
+                fontWeight: 700,
+                letterSpacing: 0.4,
+                color: "#fff",
+                bgcolor: inputOk[c.id] ? "success.main" : "error.main",
+                minWidth: 56,
+                textAlign: "center",
+              }}
+            >
+              {c.label}
+            </Box>
+          ))}
+          <Box sx={{ flex: 1 }} />
+          <Button size="small" variant="outlined" disabled={topicsRefreshing} onClick={() => void refreshTopicList()}>
+            {topicsRefreshing ? "Refreshing…" : "Refresh topics"}
+          </Button>
+        </Box>
+      )}
 
       <Box
         sx={{

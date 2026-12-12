@@ -7,7 +7,8 @@ heading_speed_controller:
     odom_topic: "navigation/odometry"
     reference_topic: "/guidance/reference"
     pose_reference_topic: "/guidance/pose_reference"
-    safety_ok_topic: "/guidance/safety_ok"  # auv_safety; hold XY while false
+    safety_ok_topic: "/guidance/safety_ok"  # auv_safety FrontScan; hold XY while false
+    nav_ok_topic: "/guidance/nav_ok"        # auv_nav_integrity; zero cmd while false
     cmd_topic: "/control/cmd_vel"
     command_timeout_sec: 1.0
 
