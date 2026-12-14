@@ -111,7 +111,7 @@ class AgnosticDetectorNode(Node):
             rgb_bytes = bgr[:, :, ::-1].tobytes()
         else:
             return
-        stamp = stamp_to_sec(msg.header.stamp) if msg.header.stamp else 0.0
+        stamp = stamp_to_sec(msg.header.stamp, 0.0) if msg.header.stamp else 0.0
         dets = detect_agnostic_targets_rgb8(
             rgb_bytes,
             w,

@@ -1,7 +1,7 @@
 services:
   sookshma:
     image: aatmaj9/timi:4.0
-    restart: unless-stopped
+    restart: "no"
     build:
       context: .
       dockerfile: Dockerfile_timi
@@ -51,7 +51,7 @@ services:
   # Run rosbridge persistently (avoid GUI pkill/start churn).
   rosbridge:
     image: aatmaj9/timi:4.0
-    restart: unless-stopped
+    restart: "no"
     container_name: auv_rosbridge
     working_dir: /workspaces/mavlab
     user: "mavlab"
@@ -74,7 +74,7 @@ services:
   # Example: http://<vehicle-ip>:8080/stream?topic=/front/image_raw/compressed
   web_video_server:
     image: aatmaj9/timi:4.0
-    restart: unless-stopped
+    restart: "no"
     container_name: auv_web_video_server
     working_dir: /workspaces/mavlab
     user: "mavlab"
@@ -95,7 +95,7 @@ services:
   # Foxglove Studio sidecar (ws://<vehicle-ip>:8765). Does not replace rosbridge for MAV GUI.
   foxglove_bridge:
     image: aatmaj9/timi:4.0
-    restart: unless-stopped
+    restart: "no"
     container_name: auv_foxglove_bridge
     working_dir: /workspaces/mavlab
     user: "mavlab"
@@ -117,7 +117,7 @@ services:
   # Add further simulator bridges to code_ws/src/sim_bridge/launch/sim_bridge.launch.py. Needs code_ws built.
   sim_bridge:
     image: aatmaj9/timi:4.0
-    restart: unless-stopped
+    restart: "no"
     container_name: auv_sim_bridge
     working_dir: /workspaces/mavlab
     user: "mavlab"
@@ -139,7 +139,7 @@ services:
   # Shares host PID/network with `auv` so process probes match the Sensors tab lights.
   vehicle_agent:
     image: aatmaj9/timi:4.0
-    restart: unless-stopped
+    restart: "no"
     container_name: auv_vehicle_agent
     working_dir: /workspaces/mavlab
     user: "mavlab"

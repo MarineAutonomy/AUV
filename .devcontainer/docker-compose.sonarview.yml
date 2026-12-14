@@ -4,7 +4,7 @@ services:
     image: nicknothom/sonarview:1.14.70
     container_name: sonarview
     network_mode: host
-    restart: unless-stopped
+    restart: "no"
     privileged: true
     group_add:
       - dialout
