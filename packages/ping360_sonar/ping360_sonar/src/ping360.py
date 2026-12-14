@@ -188,7 +188,7 @@ class Ping360_node(Node):
         Actually publishes only after the end of each turn
         """
         angle = self.sonar.angleIndex()
-        count = self.sonar.angleCount()   
+        count = self.sonar.angleCount()
         cur = len(self.scan.ranges)
         for _ in range(count - cur):
             self.scan.ranges.append(0.)
@@ -196,8 +196,15 @@ class Ping360_node(Node):
         if cur > count:
             self.scan.ranges = self.scan.ranges[:count]
             self.scan.intensities = self.scan.intensities[:count]
-            
-        cur = self.sonar.angleIndex()
+
+        # Guard: older installs under-counted full-scan slots and crashed here at wrap
+        # (IndexError → node exit). Never index outside the LaserScan arrays.
+        if angle < 0 or angle >= len(self.scan.ranges):
+            if end_turn:
+                self.scan.header.stamp = self.now()
+                self.scan_pub.publish(self.scan)
+            return
+
         for i in range(len(self.sonar.data)):
             if self.sonar.data[i] >= self.scan_threshold:
                 dist = self.sonar.rangeFrom(i)
