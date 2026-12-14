@@ -1974,8 +1974,8 @@ export function PathVisualizationPanel({
       const r = await fetchFn(`/api/rosbag/playback/stop`, { method: "POST" });
       if (!r.ok) {
         setError(`Stop replay failed: ${r.status}`);
-        return;
-      }
+      return;
+    }
       setPlayingRun(null);
     } catch (e) {
       setError(`Stop replay error: ${String(e)}`);
@@ -2022,41 +2022,41 @@ export function PathVisualizationPanel({
     async function connect() {
       if (cancelled || subRef.current) return;
       const ros = getRosRef.current();
-      if (!ros) {
+    if (!ros) {
         retry = window.setTimeout(() => void connect(), 1000);
-        return;
-      }
-      try {
+      return;
+    }
+    try {
         const messageType = await getTopicTypeViaRosapi(ros, ODOM_TOPIC);
         if (cancelled) return;
-        const roslibType = normalizeRoslibMessageType(messageType);
+      const roslibType = normalizeRoslibMessageType(messageType);
         const sub = new ROSLIB.Topic({ ros, name: ODOM_TOPIC, messageType: roslibType });
-        subRef.current = sub;
+      subRef.current = sub;
         setError(null);
 
-        sub.subscribe((msg: unknown) => {
-          const { series } = extractNumericSeries(msg, messageType);
-          const p = pickPositionNed(series);
-          if (!p) return;
+      sub.subscribe((msg: unknown) => {
+        const { series } = extractNumericSeries(msg, messageType);
+        const p = pickPositionNed(series);
+        if (!p) return;
           const yaw = pickYawRad(series);
           if (yaw != null) setHeadingYawRad(yaw);
-          pendingPointsRef.current.push(p);
-          if (rafRef.current) return;
-          rafRef.current = requestAnimationFrame(() => {
-            rafRef.current = 0;
-            const batch = pendingPointsRef.current;
-            pendingPointsRef.current = [];
-            if (batch.length === 0) return;
-            setPoints((prev) => {
-              const next = prev.concat(batch);
-              if (next.length > MAX_POINTS) return next.slice(next.length - MAX_POINTS);
-              return next;
-            });
+        pendingPointsRef.current.push(p);
+        if (rafRef.current) return;
+        rafRef.current = requestAnimationFrame(() => {
+          rafRef.current = 0;
+          const batch = pendingPointsRef.current;
+          pendingPointsRef.current = [];
+          if (batch.length === 0) return;
+          setPoints((prev) => {
+            const next = prev.concat(batch);
+            if (next.length > MAX_POINTS) return next.slice(next.length - MAX_POINTS);
+            return next;
           });
         });
-      } catch (e) {
+      });
+    } catch (e) {
         if (!cancelled) {
-          setError(String(e));
+      setError(String(e));
           retry = window.setTimeout(() => void connect(), 2000);
         }
       }
@@ -2272,7 +2272,7 @@ export function PathVisualizationPanel({
         alignItems="center"
         flexWrap="wrap"
         useFlexGap
-        sx={{
+      sx={{
           flexShrink: 0,
           width: "100%",
           px: 1.5,
@@ -2367,17 +2367,17 @@ export function PathVisualizationPanel({
               onRoll={rollView}
               onSelect={snapToPlane}
             />
-          </Box>
+      </Box>
 
-          {error && (
+      {error && (
             <Typography
               variant="body2"
               color="error"
               sx={{ position: "absolute", left: 12, bottom: 12, zIndex: 3, bgcolor: "rgba(0,0,0,0.6)", px: 1, py: 0.5 }}
             >
-              {error}
-            </Typography>
-          )}
+          {error}
+        </Typography>
+      )}
         </Box>
 
         <Box
@@ -2440,29 +2440,29 @@ export function PathVisualizationPanel({
                   return (
                     <Box
                       key={run.name}
-                      sx={{
-                        display: "flex",
-                        alignItems: "center",
+            sx={{
+              display: "flex",
+              alignItems: "center",
                         gap: 1,
                         px: 1,
                         py: 0.75,
                         mb: 0.75,
-                        borderRadius: 1,
+              borderRadius: 1,
                         border: "1px solid",
                         borderColor: isPlaying ? "success.main" : "divider",
                         bgcolor: isPlaying ? "rgba(76, 175, 80, 0.12)" : "rgba(255,255,255,0.03)",
-                      }}
-                    >
+            }}
+          >
                       <Box sx={{ flex: 1, minWidth: 0 }}>
                         <Typography variant="body2" sx={{ fontWeight: 700 }} noWrap title={run.label || run.name}>
                           {run.label || run.name}
-                        </Typography>
+            </Typography>
                         {run.label ? (
                           <Typography variant="caption" sx={{ opacity: 0.65, fontFamily: "monospace" }} noWrap>
                             {run.name}
                           </Typography>
                         ) : null}
-                      </Box>
+          </Box>
                       {isPlaying ? (
                         <Button
                           size="small"

@@ -35,6 +35,7 @@ SENSOR_IDS = [
     "bottomcam",
     "modem",
     "bar30_ps",
+    "uno_light",
     "sidescan",
     "frontscan",
 ]
@@ -191,7 +192,9 @@ STOP_PATTERNS: Dict[str, str] = {
     "bottomcam": "video_device:=/dev/bottomcam",
     "modem": "modem",
     "bar30_ps": "arduino_ps|ms5837|bar30",
-    "sidescan": "sidescan",
+    # Do not use bare "arduino_ps" — that also matches uno_light.
+    "bar30_ps": "arduino_ps arduino_ps|ms5837|bar30",
+    "uno_light": "arduino_ps uno_light|uno_light.py",
     "frontscan": "frontscan",
 }
 
@@ -207,6 +210,7 @@ SENSOR_DEV_SYMLINKS: Dict[str, Optional[List[str]]] = {
     "modem": ["modem"],
     "bar30_ps": ["arduino", "arduino_mega", "arduino_uno", "portenta"],
     "sidescan": None,
+    "uno_light": ["arduino_uno"],
     "frontscan": None,
 }
 

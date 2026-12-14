@@ -1,6 +1,8 @@
 # frontcam intrinsics for a 640x480 image (the size comes from this file name).
+# Approx from Lenovo 300 FHD Webcam DFOV 95° (no published calibration).
+# Assumes same ~87° HFOV as native 1920x1080; replace after checkerboard calib.
 # Edit in the GUI: Sensors tab -> FRONTCAM -> camera intrinsics -> SAVE CALIBRATION.
-fx: 560.0
-fy: 560.0
+fx: 336.0
+fy: 336.0
 cx: 320.0
 cy: 240.0

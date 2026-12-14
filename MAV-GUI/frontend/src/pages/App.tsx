@@ -100,6 +100,7 @@ const SENSOR_ROWS: { id: string; label: string }[] = [
   { id: "bottomcam", label: "BOTTOMCAM" },
   { id: "modem", label: "MODEM" },
   { id: "bar30_ps", label: "ARDUINO" },
+  { id: "uno_light", label: "UNO LIGHT" },
   { id: "sidescan", label: "SS450" },
   { id: "frontscan", label: "FS450" },
 ];
@@ -233,6 +234,7 @@ const SENSOR_UDEV_NAMES: Record<string, string[] | null> = {
   bottomcam: ["bottomcam"],
   modem: ["modem"],
   bar30_ps: ["arduino", "arduino_mega", "arduino_uno", "portenta"],
+  uno_light: ["arduino_uno"],
   sidescan: null,
   frontscan: null,
 };
@@ -1286,7 +1288,19 @@ export default function App() {
           networkMode: profile.networkMode ?? DEFAULT_NETWORK_MODE,
         })
       });
-      const j = (await r.json()) as { ok?: boolean; stderr?: string; target?: string; containerName?: string; targetId?: string };
+      const j = (await r.json()) as {
+        ok?: boolean;
+        stderr?: string;
+        target?: string;
+        containerName?: string;
+        targetId?: string;
+        docker?: {
+          running?: boolean;
+          stackRunning?: boolean;
+          stackComplete?: boolean;
+          containers?: { name: string; image: string; status: string; id: string }[];
+        } | null;
+      };
       if (!r.ok || !j.ok) {
         setConnected(false);
         setConnectedLabel("not connected");
@@ -1304,6 +1318,20 @@ export default function App() {
       setConnectedLabel(j.target ?? "connected");
       setDetectedContainer(j.containerName ?? null);
       appendLog(`[connect] ok: ${j.target ?? ""}\n\n`);
+
+      // Apply docker snapshot from connect (no 500ms wait / second SSH round-trip).
+      const d = j.docker;
+      if (d) {
+        const running = typeof d.stackRunning === "boolean" ? d.stackRunning : !!d.running;
+        const complete = d.stackComplete === true;
+        setDockerRunningByTarget((prev) => ({ ...prev, [targetId]: running }));
+        setDockerCompleteByTarget((prev) => ({ ...prev, [targetId]: complete }));
+        setDockerRunning(running);
+        if (Array.isArray(d.containers)) setAllContainers(d.containers);
+        if (complete) {
+          appendLog(`[docker] core stack already running\n\n`);
+        }
+      }
 
       // Track connected vehicles (client-side list). Backend remains single-target; we can switch between entries.
       const newEntry: ConnectedVehicle = {
@@ -1338,11 +1366,13 @@ export default function App() {
       // Do NOT auto-open a dashboard on connect.
       // Dashboard tabs are created only when user clicks "Dashboard" for a vehicle.
 
-      // Auto-check docker status after connecting
-      setTimeout(() => {
+      // Refresh only if connect did not already return a docker snapshot.
+      if (!d) {
         void fetchDockerStatusFor(targetId);
-        void fetchRosbagStatus();
-      }, 500);
+      } else if (!Array.isArray(d.containers)) {
+        void fetchContainerList();
+      }
+      void fetchRosbagStatus();
     } catch (e) {
       setConnected(false);
       setConnectedLabel("not connected");
@@ -1431,6 +1461,7 @@ export default function App() {
           "bottomcam",
           "modem",
           "bar30_ps",
+          "uno_light",
           "sidescan",
           "frontscan",
         ];
@@ -2456,6 +2487,7 @@ export default function App() {
         composeFiles?: string[];
         stackRunning?: boolean;
         stackComplete?: boolean;
+        alreadyRunning?: boolean;
       };
       if (!r.ok || (typeof j.code === "number" && j.code !== 0)) {
         const errText = j.stderr ?? j.stdout ?? JSON.stringify(j);
@@ -2467,7 +2499,11 @@ export default function App() {
         return;
       }
       if (tid) setDockerErrorByTarget((prev) => ({ ...prev, [tid]: "" }));
-      appendLog(`[docker] container started (${networkModeLabel(networkMode ?? activeNetworkMode)})\n\n`);
+      appendLog(
+        j.alreadyRunning
+          ? `[docker] stack already running — skipped recreate (${networkModeLabel(networkMode ?? activeNetworkMode)})\n\n`
+          : `[docker] container started (${networkModeLabel(networkMode ?? activeNetworkMode)})\n\n`
+      );
       if (j.containerName) setDetectedContainer(j.containerName);
       if (tid && typeof j.stackRunning === "boolean") {
         setDockerRunningByTarget((prev) => ({ ...prev, [tid]: j.stackRunning === true }));
@@ -3219,7 +3255,11 @@ export default function App() {
             ) : null}
           </Typography>
 
-          {!vehicleComplete ? (
+          {vehicleRunning === null && !vehicleComplete ? (
+            <Alert severity="info">Checking Docker stack…</Alert>
+          ) : null}
+
+          {!vehicleComplete && vehicleRunning !== null ? (
             <Box
               sx={{
                 display: "flex",
@@ -3763,6 +3803,7 @@ export default function App() {
                                       stackRunning?: boolean;
                                       stackComplete?: boolean;
                                       containerName?: string;
+                                      alreadyRunning?: boolean;
                                     };
                                     if (!r.ok || (typeof j.code === "number" && j.code !== 0)) {
                                       const errText = j.stderr ?? j.stdout ?? JSON.stringify(j);
@@ -3773,7 +3814,11 @@ export default function App() {
                                       );
                                     } else {
                                       setDockerErrorByTarget((prev) => ({ ...prev, [tid]: "" }));
-                                      appendLog(`[docker] container started (${networkModeLabel(mode)})\n\n`);
+                                      appendLog(
+                                        j.alreadyRunning
+                                          ? `[docker] stack already running — skipped recreate (${networkModeLabel(mode)})\n\n`
+                                          : `[docker] container started (${networkModeLabel(mode)})\n\n`
+                                      );
                                       // Apply start response immediately — don't wait on a second status round-trip.
                                       if (typeof j.stackRunning === "boolean") {
                                         setDockerRunningByTarget((prev) => ({

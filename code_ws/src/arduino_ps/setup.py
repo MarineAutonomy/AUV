@@ -24,7 +24,8 @@ setup(
     },
     entry_points={
         'console_scripts': [
-        'arduino_ps = arduino_ps.arduino_ps:main'
+            'arduino_ps = arduino_ps.arduino_ps:main',
+            'uno_light = arduino_ps.uno_light:main',
         ],
     },
 )

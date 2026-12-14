@@ -4,9 +4,10 @@ ping360_processor_node:
     echo_topic: "/scan_echo"
     clusters_topic: "/perception/sonar_clusters"
     publish_every_n_pings: 5
-    dx: 0.25
+    # Body lever arm from DVL/nav origin (+X fwd, +Y stbd, +Z down). Measured: 20 cm forward, 55 cm above.
+    dx: 0.20
     dy: 0.00
-    dz: -0.15
+    dz: -0.55
     # Body bearing of the sonar's angle-0 side (the penetrator/cable side). Our Ping360 cable points
     # AFT, so 180. A partial angle_sector is centred on the front via driver angle_center:=180
     # (mav_vehicle_agent default); the 360 default sweeps all round.
@@ -91,13 +92,15 @@ world_tracker_node:
     nominal_depth_m: 1.00
     known_class_ids: [2]
     known_class_widths_m: [0.25]
-    frontscan_dx: 0.35
+    # FrontScan: 30 cm forward, 50 cm above DVL.
+    frontscan_dx: 0.30
     frontscan_dy: 0.00
-    frontscan_dz: 0.00
+    frontscan_dz: -0.50
     frontscan_yaw_deg: 0.0
-    camera_dx: 0.35
+    # Front cam: 43 cm forward, 31 cm above DVL.
+    camera_dx: 0.43
     camera_dy: 0.00
-    camera_dz: 0.05
+    camera_dz: -0.31
     camera_pitch_deg: 0.0
     camera_yaw_deg: 0.0
     camera_calibration_dir: "/workspaces/mavlab/vehicle_data/calibration/frontcam"

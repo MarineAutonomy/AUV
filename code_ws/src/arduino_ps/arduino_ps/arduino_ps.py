@@ -12,7 +12,7 @@ ROS2 node that bridges Arduino serial communication:
 
     /auv/light_cmd     [std_msgs/Int32MultiArray]
         → 2 PWM values [lightfl, lightbl] (1100–1900, 1100=off, 1900=full)
-        → serial: "L,<fl>,<bl>\\n"
+        → serial: "L,<fl>,<bl>\\n"  (legacy Mega Lumens; ignored by timi_new)
           lightfl = pin 5 (light1), lightbl = pin 4 (light2)
 
   PUBLISHES:
@@ -20,6 +20,7 @@ ROS2 node that bridges Arduino serial communication:
     /auv/temperature   [std_msgs/Float32]   — °C
     /auv/depth         [std_msgs/Float32]   — metres
     /auv/sensor_raw    [std_msgs/String]    — raw CSV line for debug
+    /auv/pilot_mode    [std_msgs/String]    — AUTO | MANUAL | KILL (from Mega MODE,...)
 
 Usage:
   ros2 run arduino_ps arduino_ps --ros-args \\
@@ -69,6 +70,8 @@ class AUVBridge(Node):
         self.pub_temperature = self.create_publisher(Float32,         '/auv/temperature',  10)
         self.pub_depth       = self.create_publisher(Float32,         '/auv/depth',        10)
         self.pub_raw         = self.create_publisher(String,          '/auv/sensor_raw',   10)
+        self.pub_pilot_mode  = self.create_publisher(String,          '/auv/pilot_mode',   10)
+        self._pilot_mode     = ''
         # ──────────────────────────────────────────────────────
 
         # ── Subscribers ───────────────────────────────────────
@@ -123,7 +126,10 @@ class AUVBridge(Node):
 
         self.get_logger().info('AUV Bridge node started.')
         self.get_logger().info('Subscribe to /auv/thruster_cmd (8 PWM) and /auv/light_cmd (2 PWM).')
-        self.get_logger().info('Sensor data on /auv/pressure, /auv/temperature, /auv/depth')
+        self.get_logger().info(
+            'Sensor data on /auv/pressure, /auv/temperature, /auv/depth; '
+            'pilot mode on /auv/pilot_mode (MODE,AUTO|MANUAL|KILL from Mega)'
+        )
         if self.command_timeout_sec > 0:
             self.get_logger().info(
                 f'Thruster command timeout: {self.command_timeout_sec:.2f}s → neutral'
@@ -253,6 +259,19 @@ class AUVBridge(Node):
                             self.get_logger().warn(f'Bad sensor line: {line}')
                     else:
                         self.get_logger().warn(f'Unexpected sensor format: {line}')
+                elif line.startswith("MODE,"):
+                    # Mega timi_new: MODE,AUTO | MODE,MANUAL | MODE,KILL
+                    mode = line.split(",", 1)[1].strip().upper()
+                    if mode not in ("AUTO", "MANUAL", "KILL"):
+                        self.get_logger().warn(f'Unknown pilot mode line: {line}')
+                        continue
+                    if mode == self._pilot_mode:
+                        continue
+                    self._pilot_mode = mode
+                    m = String()
+                    m.data = mode
+                    self.pub_pilot_mode.publish(m)
+                    self.get_logger().info(f'Pilot mode: {mode}')
                 else:
                     # Any other Arduino debug print
                     self.get_logger().info(f'[Arduino] {line}')

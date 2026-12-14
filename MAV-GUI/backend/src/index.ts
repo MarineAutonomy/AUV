@@ -374,7 +374,7 @@ async function isContainerRunning(t: TargetSession, name: string): Promise<boole
   return r.stdout.trim() === "true";
 }
 
-/** One SSH round-trip for all known stack containers. */
+/** One SSH round-trip for all known stack containers (independent of compose queue). */
 async function getStackContainerFlags(t: TargetSession): Promise<{
   mainRunning: boolean;
   rosbridgeRunning: boolean;
@@ -385,7 +385,7 @@ async function getStackContainerFlags(t: TargetSession): Promise<{
   simBridgeRunning: boolean;
 }> {
   const main = ensureContainerName(t);
-  const r = await execForTarget(t, `docker ps --format '{{.Names}}'`).catch(
+  const r = await execForTargetQuick(t, `docker ps --format '{{.Names}}'`, 8_000).catch(
     () => ({ stdout: "", code: 1 } as any)
   );
   const running = new Set(
@@ -494,9 +494,61 @@ app.post(
     sessions.set(targetId, sess);
     activeTargetId = targetId;
 
-    // Auto-detect container name from docker-compose.yml
+    // Auto-detect container name + stack status in one phase so the GUI can
+    // show "active" immediately without a second round-trip.
     const detected = await detectContainerName(sess).catch(() => MAIN_CONTAINER_NAME);
     sess.containerName = detected ?? MAIN_CONTAINER_NAME;
+
+    const [flags, listOut] = await Promise.all([
+      getStackContainerFlags(sess).catch(() => null),
+      execForTargetQuick(
+        sess,
+        `docker ps --format '{"name":"{{.Names}}","image":"{{.Image}}","status":"{{.Status}}","id":"{{.ID}}"}'`,
+        8_000
+      ).catch(() => null),
+    ]);
+
+    let docker: Record<string, unknown> | null = null;
+    if (flags) {
+      const stackComplete =
+        flags.mainRunning &&
+        flags.rosbridgeRunning &&
+        flags.webVideoRunning &&
+        flags.vehicleAgentRunning;
+      const stackRunning =
+        flags.mainRunning ||
+        flags.rosbridgeRunning ||
+        flags.webVideoRunning ||
+        flags.vehicleAgentRunning ||
+        flags.foxgloveRunning ||
+        flags.sonarviewRunning ||
+        flags.simBridgeRunning;
+      const containers: { name: string; image: string; status: string; id: string }[] = [];
+      if (listOut && listOut.code === 0) {
+        for (const line of String(listOut.stdout ?? "").split(/\r?\n/)) {
+          const s = line.trim();
+          if (!s) continue;
+          try {
+            containers.push(JSON.parse(s));
+          } catch {
+            /* skip bad line */
+          }
+        }
+      }
+      docker = {
+        running: flags.mainRunning,
+        rosbridgeRunning: flags.rosbridgeRunning,
+        webVideoRunning: flags.webVideoRunning,
+        vehicleAgentRunning: flags.vehicleAgentRunning,
+        foxgloveRunning: flags.foxgloveRunning,
+        sonarviewRunning: flags.sonarviewRunning,
+        simBridgeRunning: flags.simBridgeRunning,
+        stackRunning,
+        stackComplete,
+        containerName: sess.containerName,
+        containers,
+      };
+    }
 
     res.json({
       ok: true,
@@ -506,6 +558,7 @@ app.post(
       auvDir: sess.auvDir,
       containerName: detected,
       networkMode: sess.networkMode,
+      docker,
     });
   })
 );
@@ -594,26 +647,57 @@ app.post(
     const needFiles = ["docker-compose.yml", overrideFile];
     if (wantSonarview) needFiles.push(SONARVIEW_COMPOSE_FILE);
 
-    const names = [
-      MAIN_CONTAINER_NAME,
-      ROSBRIDGE_CONTAINER_NAME,
-      SONARVIEW_CONTAINER_NAME,
-      WEB_VIDEO_SERVER_CONTAINER_NAME,
-      FOXGLOVE_BRIDGE_CONTAINER_NAME,
-      VEHICLE_AGENT_CONTAINER_NAME,
-      SIM_BRIDGE_CONTAINER_NAME,
-      LEGACY_SENSOR_AGENT_CONTAINER_NAME,
-    ]
-      .map(shSingleQuote)
-      .join(" ");
+    // Fast path: core stack already up and every requested optional is running.
+    // Avoids the old `docker rm -f` + full recreate that made Start feel slow
+    // even when containers were already healthy.
+    {
+      const flags0 = await getStackContainerFlags(t);
+      const coreOk =
+        flags0.mainRunning &&
+        flags0.rosbridgeRunning &&
+        flags0.webVideoRunning &&
+        flags0.vehicleAgentRunning;
+      const optionalsOk =
+        (!wantFoxglove || flags0.foxgloveRunning) &&
+        (!wantSonarview || flags0.sonarviewRunning) &&
+        (!wantSimBridge || flags0.simBridgeRunning);
+      if (coreOk && optionalsOk) {
+        ensureContainerName(t);
+        res.json({
+          code: 0,
+          stdout: "stack already running — skipped compose up",
+          stderr: "",
+          alreadyRunning: true,
+          containerName: t.containerName,
+          networkMode: t.networkMode,
+          running: flags0.mainRunning,
+          rosbridgeRunning: flags0.rosbridgeRunning,
+          webVideoRunning: flags0.webVideoRunning,
+          vehicleAgentRunning: flags0.vehicleAgentRunning,
+          foxgloveRunning: flags0.foxgloveRunning,
+          sonarviewRunning: flags0.sonarviewRunning,
+          simBridgeRunning: flags0.simBridgeRunning,
+          requestedFoxglove: wantFoxglove,
+          requestedSonarview: wantSonarview,
+          requestedSimBridge: wantSimBridge,
+          stackRunning: true,
+          stackComplete: true,
+          composeFiles: up.files,
+          services: up.services,
+          foxglovePort: FOXGLOVE_BRIDGE_PORT,
+        });
+        return;
+      }
+    }
 
-    // Single SSH session: validate compose files → force-clear old stack → up selected services.
+    // Idempotent start: compose up reconciles desired state. Only remove the
+    // legacy sensor-agent name; never blow away a healthy stack first.
     const sonarPrep = wantSonarview
       ? `mkdir -p "$HOME/SonarView"; export SONARVIEW_USERDATA="$HOME/SonarView"; `
       : "";
     const startScript = [
       needFiles.map((f) => `test -f ${f}`).join(" && ") + " || { echo '__MISSING_COMPOSE__'; exit 2; }",
-      `docker rm -f ${names} 2>/dev/null || true`,
+      `docker rm -f ${shSingleQuote(LEGACY_SENSOR_AGENT_CONTAINER_NAME)} 2>/dev/null || true`,
       `${sonarPrep}docker compose ${up.args} up -d --remove-orphans ${up.services.join(" ")}`,
     ].join(" && ");
 
@@ -1260,6 +1344,7 @@ type SensorId =
   | "bottomcam"
   | "modem"
   | "bar30_ps"
+  | "uno_light"
   | "sidescan"
   | "frontscan";
 
@@ -1272,6 +1357,7 @@ const SENSOR_IDS: SensorId[] = [
   "bottomcam",
   "modem",
   "bar30_ps",
+  "uno_light",
   "sidescan",
   "frontscan",
 ];
@@ -1286,6 +1372,7 @@ const SENSOR_DEV_SYMLINKS: Record<SensorId, string[] | null> = {
   bottomcam: ["bottomcam"],
   modem: ["modem"],
   bar30_ps: ["arduino", "arduino_mega", "arduino_uno", "portenta"],
+  uno_light: ["arduino_uno"],
   sidescan: null,
   frontscan: null,
 };
@@ -1529,8 +1616,10 @@ function sensorStopPattern(id: SensorId): string {
     case "bar30_ps":
       // bar30 alias is `ros2 run arduino_ps arduino_ps`; also match legacy ms5837 nodes.
       return "arduino_ps|ms5837|bar30";
-    case "sidescan":
-      // Match launch wrapper and node (respawn=True); align with deactivate_sensors.sh.
+      // Exact Mega bridge — bare "arduino_ps" would also kill uno_light.
+      return "arduino_ps arduino_ps|ms5837|bar30";
+    case "uno_light":
+      return "arduino_ps uno_light|uno_light.py";
       return "sidescan";
     case "frontscan":
       return "frontscan";
@@ -1648,6 +1737,9 @@ async function fetchAllSensorStatus(
       bar30_ps: false,
       sidescan: false,
       frontscan: false,
+      uno_light: false,
+      sidescan: false,
+      frontscan: false,
     };
     for (const id of SENSOR_IDS) {
       if (typeof viaAgent[id] === "boolean") status[id] = viaAgent[id]!;
@@ -1664,8 +1756,7 @@ async function fetchAllSensorStatus(
     bottomcam: false,
     modem: false,
     bar30_ps: false,
-    sidescan: false,
-    frontscan: false,
+    uno_light: false,
   };
 
   const c = t.containerName ?? "auv";

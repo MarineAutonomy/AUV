@@ -1,0 +1,8 @@
+# bottomcam intrinsics for a 1280x720 image (the size comes from this file name).
+# Logitech C270 — OpenCV calibrateCamera, 119 images, RMS ≈ 0.52 px.
+# Distortion (k1,k2,p1,p2,k3) not stored here; tracker uses pinhole only.
+# Edit in the GUI: Sensors tab -> BOTTOMCAM -> camera intrinsics -> SAVE CALIBRATION.
+fx: 1421.956
+fy: 1421.782
+cx: 650.502
+cy: 361.347

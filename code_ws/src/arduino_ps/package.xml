@@ -3,7 +3,7 @@
 <package format="3">
   <name>arduino_ps</name>
   <version>0.0.0</version>
-  <description>TODO: Package description</description>
+  <description>Mega serial bridge (thrusters, depth, pilot_mode) and Uno relay light node.</description>
   <maintainer email="mavlab@todo.todo">mavlab</maintainer>
   <license>TODO: License declaration</license>
 

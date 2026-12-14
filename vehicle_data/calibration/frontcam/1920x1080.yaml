@@ -1,0 +1,8 @@
+# frontcam intrinsics for a 1920x1080 image (the size comes from this file name).
+# Approx from Lenovo 300 FHD Webcam DFOV 95° (no published calibration).
+# f ≈ (diag/2)/tan(DFOV/2) → ~1009 px; replace after checkerboard calib.
+# Edit in the GUI: Sensors tab -> FRONTCAM -> camera intrinsics -> SAVE CALIBRATION.
+fx: 1009.0
+fy: 1009.0
+cx: 960.0
+cy: 540.0

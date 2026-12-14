@@ -121,7 +121,7 @@ class AgnosticDetectorNode(Node):
             backend=self._backend,
         )
         out = Float64MultiArray()
-        out.data = encode_detections_2d(stamp if stamp > 0 else 0.0, dets)
+        out.data = encode_detections_2d(stamp if stamp > 0 else 0.0, w, h, dets)
         self._pub.publish(out)
 
 
