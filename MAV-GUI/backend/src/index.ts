@@ -1566,6 +1566,8 @@ function sensorStartCommand(id: SensorId, opts?: SensorStartParams): string {
       return "ros2 run modem_m64 modem_node --ros-args -r __ns:=/auv -p role:=b -p port:=/dev/modem";
     case "bar30_ps":
       return "ros2 run arduino_ps arduino_ps --ros-args -p port:=/dev/arduino_mega";
+    case "uno_light":
+      return "ros2 run arduino_ps uno_light --ros-args -p port:=/dev/arduino_uno";
     case "sidescan": {
       const p = parseSidescanParams(opts ?? {});
       return (
@@ -1614,12 +1616,11 @@ function sensorStopPattern(id: SensorId): string {
     case "modem":
       return "modem";
     case "bar30_ps":
-      // bar30 alias is `ros2 run arduino_ps arduino_ps`; also match legacy ms5837 nodes.
-      return "arduino_ps|ms5837|bar30";
       // Exact Mega bridge — bare "arduino_ps" would also kill uno_light.
       return "arduino_ps arduino_ps|ms5837|bar30";
     case "uno_light":
       return "arduino_ps uno_light|uno_light.py";
+    case "sidescan":
       return "sidescan";
     case "frontscan":
       return "frontscan";
@@ -1735,8 +1736,6 @@ async function fetchAllSensorStatus(
       bottomcam: false,
       modem: false,
       bar30_ps: false,
-      sidescan: false,
-      frontscan: false,
       uno_light: false,
       sidescan: false,
       frontscan: false,
@@ -1757,6 +1756,8 @@ async function fetchAllSensorStatus(
     modem: false,
     bar30_ps: false,
     uno_light: false,
+    sidescan: false,
+    frontscan: false,
   };
 
   const c = t.containerName ?? "auv";

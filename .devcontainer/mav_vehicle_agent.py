@@ -58,6 +58,7 @@ START_CMDS: Dict[str, str] = {
     ),
     "modem": "ros2 run modem_m64 modem_node --ros-args -r __ns:=/auv -p role:=b -p port:=/dev/modem",
     "bar30_ps": "ros2 run arduino_ps arduino_ps --ros-args -p port:=/dev/arduino_mega",
+    "uno_light": "ros2 run arduino_ps uno_light --ros-args -p port:=/dev/arduino_uno",
     "sidescan": "ros2 launch sidescan_ros2 sidescan.launch.py",
     "frontscan": "ros2 launch frontscan_ros2 frontscan.launch.py",
 }
@@ -191,10 +192,10 @@ STOP_PATTERNS: Dict[str, str] = {
     "frontcam": "video_device:=/dev/frontcam",
     "bottomcam": "video_device:=/dev/bottomcam",
     "modem": "modem",
-    "bar30_ps": "arduino_ps|ms5837|bar30",
     # Do not use bare "arduino_ps" — that also matches uno_light.
     "bar30_ps": "arduino_ps arduino_ps|ms5837|bar30",
     "uno_light": "arduino_ps uno_light|uno_light.py",
+    "sidescan": "sidescan",
     "frontscan": "frontscan",
 }
 
