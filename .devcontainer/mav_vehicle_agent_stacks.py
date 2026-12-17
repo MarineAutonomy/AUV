@@ -709,6 +709,13 @@ def nav_start(mode: str, bag_name: Optional[str] = None) -> Dict[str, Any]:
             "navigation_node did not stay running after start "
             "(check container logs/terminal and vessel config path)."
         )
+    # Import or startup crashes can appear for one probe and then exit.
+    time.sleep(1.0)
+    if not process_running("navigation_node"):
+        raise RuntimeError(
+            "navigation_node exited immediately after start "
+            "(check container logs/terminal and vessel config path)."
+        )
     # Integrity watchdog rides with navigation (GUI Start Nav / autonomy).
     try:
         nav_integrity_start()
@@ -907,6 +914,12 @@ def nav_integrity_start() -> Dict[str, Any]:
     if not wait_running(NAV_INTEGRITY_PATTERN):
         raise RuntimeError(
             f"nav_integrity did not start (see {NAV_INTEGRITY_LOG} in the container)"
+        )
+    # Syntax or import failures can match the launch command for one probe, then exit.
+    time.sleep(1.0)
+    if not process_running(NAV_INTEGRITY_PATTERN):
+        raise RuntimeError(
+            f"nav_integrity exited immediately after start (see {NAV_INTEGRITY_LOG})"
         )
     return {"code": 0, "via": "vehicle-agent"}
 

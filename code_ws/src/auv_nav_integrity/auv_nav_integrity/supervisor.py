@@ -114,7 +114,6 @@ class NavIntegritySupervisor:
         if self.cfg.require_filter_ready:
             ready = bool(filter_ready)
             if not ready:
-                if self._saw_ready and self.cfg.fault_on_ready_drop:
                 reason = (filter_stage or "").strip() or "waiting_filter_ready"
                 if reason in ("ready", "ok"):
                     reason = "waiting_filter_ready"
@@ -123,6 +122,7 @@ class NavIntegritySupervisor:
                     self._saw_ready = False
                     self._ready_t0 = None
                     self._prev = None
+                status = NavIntegrityStatus(
                     nav_ok=False, reason=reason, latched=False
                 )
                 self._last = status

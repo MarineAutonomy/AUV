@@ -87,6 +87,7 @@ wait_nav_ok() {
   local resp
   local last_reason="?"
   local running="false"
+  local down=0
   while (( SECONDS < deadline )); do
     if resp="$(agent_get "/nav_integrity/status" 2>/dev/null)"; then
       last_reason="$(
@@ -112,6 +113,14 @@ PY
       if json_true "${resp}" "navOk"; then
         log "Ready: nav_ok (filter ready + integrity healthy; reason=${last_reason})"
         return 0
+      fi
+      if [[ "${running}" != "true" ]]; then
+        down=$((down + 1))
+        if (( down >= 3 )); then
+          die "nav integrity process stopped (last reason=${last_reason})"
+        fi
+      else
+        down=0
       fi
       log "Waiting nav_ok: reason=${last_reason} process=${running}"
     else

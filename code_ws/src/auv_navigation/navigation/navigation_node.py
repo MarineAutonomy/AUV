@@ -17,7 +17,7 @@ import rclpy
 from dvl_msgs.msg import DVL, DVLDR
 from geometry_msgs.msg import Quaternion
 from nav_msgs.msg import Odometry
-from rclpy.executors import MultiThreadedExecutor
+from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sbg_driver.msg import SbgEkfQuat, SbgImuData
