@@ -251,26 +251,30 @@ def test_final_hold_finishes_after_hold_time():
     assert out.pose_ref is not None
 
 
-def test_final_hold_timer_resets_if_vehicle_leaves_the_hold():
-    cfg = GuidanceParams3d(final_hold_s=0.5, acceptance_radius=0.40)
+def test_final_hold_keeps_counting_if_vehicle_leaves_the_hold():
+    cfg = GuidanceParams3d(final_hold_s=1.0, acceptance_radius=0.40)
     tr = PointTracker3d([(0.0, 0.0, 0.5), (1.0, 0.0, 0.5)])
     tr.step(0.0, 0.0, 0.5, 0.0, 0.1, cfg)
+    started = None
     for _ in range(12):
-        tr.step(1.0, 0.0, 0.5, 0.0, 0.1, cfg)
+        started = tr.step(1.0, 0.0, 0.5, 0.0, 0.1, cfg)
         if tr.done:
             break
-    assert tr.done
-    for _ in range(3):
-        tr.step(1.0, 0.0, 0.5, 0.0, 0.1, cfg)
+    assert tr.done and started is not None
+    assert "holding final waypoint" in started.status
+    # Leave the waypoint. The fixed hold timer keeps running and the pose stays commanded.
     left = tr.step(0.2, 0.0, 0.5, 0.0, 0.1, cfg)
     assert left is not None and not tr.finished
-    assert "going to final waypoint" in left.status
-    for _ in range(4):
-        out = tr.step(1.0, 0.0, 0.5, 0.0, 0.1, cfg)
-    assert out is not None and not tr.finished
-    for _ in range(3):
-        out = tr.step(1.0, 0.0, 0.5, 0.0, 0.1, cfg)
+    assert "holding final waypoint" in left.status
+    assert left.pose_ref is not None and abs(left.pose_ref[0] - 1.0) < 1e-9
+    out = left
+    for _ in range(12):
+        out = tr.step(0.2, 0.0, 0.5, 0.0, 0.1, cfg)
+        if tr.finished:
+            break
     assert tr.finished
+    assert out is not None and "finished" in out.status
+    assert out.pose_ref is not None and abs(out.pose_ref[0] - 1.0) < 1e-9
 
 
 def test_no_attitudes_keeps_level_and_path_heading():

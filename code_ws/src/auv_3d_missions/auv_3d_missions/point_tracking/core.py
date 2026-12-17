@@ -4,8 +4,8 @@ Same guidance as 2D point tracking in the horizontal plane, depth as a target:
   while tracking:  /guidance/reference       [u_d, 0, psi_d]   (controller speed mode)
                    /guidance/depth_reference [z_d, phi_d, theta_d, psi_d] (z_d along the leg)
   after last WP:   /guidance/pose_reference  [x_f, y_f, z_f, phi_f, theta_f, psi_f] (pose mode =
-                   station keeping on the final waypoint). Once that hold is reached, the
-                   mission holds it for final_hold_s (default 30 s) and then finishes.
+                   station keeping on the final waypoint). Once hold mode starts, the
+                   mission keeps that pose for a fixed final_hold_s (default 30 s), then finishes.
   always:          /guidance/xy_enable — false until |z - z_d| <= depth_gate (as SK)
 Roll/pitch are level (0) unless the waypoints carry them: the leg toward waypoint k holds
 that waypoint's roll/pitch. Along the path yaw follows LOS/ILOS. A waypoint that has a yaw
@@ -224,6 +224,7 @@ class PointTracker3d:
         self._settle_t = 0.0
         self._arrive_elapsed = 0.0
         self._final_hold_t = 0.0
+        self._final_hold_started = False
         self._finished = False
 
     @property
@@ -331,32 +332,6 @@ class PointTracker3d:
             status=status,
         )
 
-    def _holding_final(
-        self,
-        x: float,
-        y: float,
-        z: float,
-        yaw: Optional[float],
-        roll: Optional[float],
-        pitch: Optional[float],
-        cfg: GuidanceParams3d,
-    ) -> bool:
-        xf, yf, zf = self._waypoints[-1]
-        roll_f, pitch_f, yaw_f = self._attitudes[-1]
-        dist = math.sqrt((xf - x) ** 2 + (yf - y) ** 2 + (zf - z) ** 2)
-        if dist > cfg.acceptance_radius or abs(z - zf) > cfg.depth_gate:
-            return False
-        if yaw_f is None:
-            return True
-        if yaw is None or abs(wrap_to_pi(yaw_f - yaw)) > math.radians(cfg.pose_att_tol_deg):
-            return False
-        tol = math.radians(cfg.pose_att_tol_deg)
-        if roll is not None and abs(wrap_to_pi(roll_f - roll)) > tol:
-            return False
-        if pitch is not None and abs(wrap_to_pi(pitch_f - pitch)) > tol:
-            return False
-        return True
-
     def _hold_final(
         self,
         x: float,
@@ -371,22 +346,20 @@ class PointTracker3d:
         xf, yf, zf = self._waypoints[-1]
         roll_f, pitch_f, yaw_f = self._attitudes[-1]
         dist = math.sqrt((xf - x) ** 2 + (yf - y) ** 2 + (zf - z) ** 2)
-        holding = self._holding_final(x, y, z, yaw, roll, pitch, cfg)
-        if holding:
-            self._final_hold_t += max(0.0, dt)
-        else:
-            self._final_hold_t = 0.0
+        # Hold mode starts after the final waypoint is reached. Keep that pose
+        # for the full final_hold_s even if the vehicle briefly leaves the gate.
+        if not self._final_hold_started:
+            self._final_hold_started = True
+        self._final_hold_t += max(0.0, dt)
         if self._final_hold_t >= max(0.0, cfg.final_hold_s):
             self._finished = True
         if self._finished:
             state = "finished"
-        elif holding:
+        else:
             state = (
                 f"completed (holding final waypoint) "
                 f"hold={self._final_hold_t:.1f}/{cfg.final_hold_s:.1f}s"
             )
-        else:
-            state = "finishing: going to final waypoint"
         # Update _xy_enable before formatting status so xy_en matches published value.
         if self._psi_hold is None:
             self._psi_hold = yaw if yaw is not None else 0.0
