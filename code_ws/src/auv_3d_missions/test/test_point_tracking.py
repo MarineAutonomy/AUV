@@ -79,6 +79,31 @@ def test_ninety_degree_corner_still_brakes_fully():
     assert abs(u - 0.18 * (0.45 / 1.5)) < 1e-9
 
 
+def test_depth_error_slows_surge_without_stopping_inside_the_lost_gate():
+    cfg = GuidanceParams3d(u_cruise=0.50, depth_gate=0.20, depth_lost_gate=0.45)
+    tr = PointTracker3d([(0.0, 0.0, 1.0), (4.0, 0.0, 1.0)])
+    on_depth = tr.step(0.0, 0.0, 1.0, 0.0, 0.1, cfg)
+    assert on_depth is not None and on_depth.speed_ref is not None
+    assert abs(on_depth.speed_ref[0] - 0.50) < 1e-9
+
+    # 0.30 m shallow: still moving, but slower than cruise.
+    slowed = tr.step(0.4, 0.0, 0.70, 0.0, 0.1, cfg)
+    assert slowed is not None and slowed.xy_enable and slowed.speed_ref is not None
+    expected = 0.50 * (0.45 - 0.30) / (0.45 - 0.20)
+    assert abs(slowed.speed_ref[0] - expected) < 1e-9
+    assert 0.0 < slowed.speed_ref[0] < 0.50
+
+    # Depth lost: stop and recover depth in place.
+    stopped = tr.step(0.6, 0.0, 0.40, 0.0, 0.1, cfg)
+    assert stopped is not None and not stopped.xy_enable
+    assert stopped.speed_ref is not None and abs(stopped.speed_ref[0]) < 1e-9
+
+    # Back inside the gate: speed returns gradually, not in one jump.
+    recovering = tr.step(0.6, 0.0, 1.0, 0.0, 0.1, cfg)
+    assert recovering is not None and recovering.xy_enable and recovering.speed_ref is not None
+    assert 0.0 < recovering.speed_ref[0] < 0.50
+
+
 def test_custom_glide_heave_speed_scales_sloped_leg():
     cfg = GuidanceParams3d(u_cruise=0.25, glide_heave_speed=0.08)
     tr = PointTracker3d([(0.0, 0.0, 0.2), (1.0, 0.0, 1.2)])

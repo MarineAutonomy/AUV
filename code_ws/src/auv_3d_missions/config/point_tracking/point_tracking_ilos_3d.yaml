@@ -14,7 +14,7 @@ point_tracking_mission_3d_ilos:
     # Mission operating speeds (controller owns the hard max_surge_speed cap).
     acceptance_radius: 0.60
     switch_alongtrack_margin: 0.40
-    u_cruise: 0.18
+    u_cruise: 0.50
     u_min: 0.04
     glide_heave_speed: 0.12
     lookahead: 1.40

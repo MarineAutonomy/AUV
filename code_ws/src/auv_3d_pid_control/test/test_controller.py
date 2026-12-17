@@ -120,9 +120,9 @@ def test_speed_mode_matches_2d_horizontal_pwm():
 
 def test_speed_mode_accelerates_and_clamps():
     ctrl = _speed_ctrl()
-    st = _level_state(0.0)  # u = 0, want 0.25 → cmd clamps at max_surge_speed
-    u = ctrl.step(st, PoseRef(), dt=0.05, xy_enable=True, speed_ref=(0.25, 0.0))
-    assert abs(u[0] - 3.0 * 0.30) < 1e-6
+    st = _level_state(0.0)  # u = 0, want 0.80 → cmd clamps at max_surge_speed
+    u = ctrl.step(st, PoseRef(), dt=0.05, xy_enable=True, speed_ref=(0.80, 0.0))
+    assert abs(u[0] - 3.0 * 0.50) < 1e-6
 
 
 def test_speed_mode_waits_for_xy_enable_and_keeps_depth():
@@ -134,6 +134,18 @@ def test_speed_mode_waits_for_xy_enable_and_keeps_depth():
     assert u[2] > 0.0
 
 
+def test_speed_mode_tracks_the_mission_speed_while_depth_is_off():
+    # Speed mode follows the mission command. The mission, not a second bleed,
+    # is what slows surge when depth error grows.
+    ctrl = _speed_ctrl()
+    ctrl.gains.kp_z = 8.0
+    st = _level_state(0.82)
+    st.u = 0.20
+    u = ctrl.step(st, PoseRef(z=1.0), dt=0.05, xy_enable=True, speed_ref=(0.20, 0.0))
+    assert abs(u[0] - 3.0 * 0.20) < 1e-6
+    assert u[2] > 0.0
+
+
 def test_speed_mode_has_headroom_above_pose_limit():
     # lim_surge (pose authority) must not cap speed mode: cruise 0.18 still gets PI correction.
     ctrl = _speed_ctrl()
@@ -142,7 +154,7 @@ def test_speed_mode_has_headroom_above_pose_limit():
     st.u = 0.10  # under speed at cruise
     u = ctrl.step(st, PoseRef(), dt=0.05, xy_enable=True, speed_ref=(0.18, 0.0))
     assert u[0] > 0.55
-    assert u[0] <= 3.0 * 0.30 + 1e-9  # max_surge_speed * speed_cmd_to_force
+    assert u[0] <= 3.0 * 0.50 + 1e-9  # max_surge_speed * speed_cmd_to_force
 
 
 def test_pose_mode_still_capped_by_lim_surge():

@@ -81,7 +81,7 @@ class SpeedGains:
     kd_v: float = 0.10
     u_integral_limit: float = 0.5
     v_integral_limit: float = 0.5
-    max_surge_speed: float = 0.30
+    max_surge_speed: float = 0.50
     max_sway_speed: float = 0.20
     speed_cmd_to_force: float = 3.0
 
@@ -257,9 +257,15 @@ class DepthPidController:
 
         Fz = Fz_pd + g.ki_z * self.z_integral  # + = DOWN
 
-        # Belt-and-braces: bleed XY if depth error is still large.
-        gate = max(float(self.heave_priority_depth), 1e-3)
-        xy_scale = float(np.clip(1.0 - abs(ez) / gate, 0.0, 1.0))
+        # Pose mode bleeds XY while depth is still off, so station keeping
+        # dives before it translates. Speed mode tracks the mission speed.
+        # The mission already slows that speed as depth error grows, so a
+        # second bleed here would stop the leg inside the accepted depth band.
+        if speed_ref is None:
+            gate = max(float(self.heave_priority_depth), 1e-3)
+            xy_scale = float(np.clip(1.0 - abs(ez) / gate, 0.0, 1.0))
+        else:
+            xy_scale = 1.0
         Fx *= xy_scale
         Fy *= xy_scale
 

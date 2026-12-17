@@ -226,6 +226,7 @@ class PointTracker3d:
         self._final_hold_t = 0.0
         self._final_hold_started = False
         self._finished = False
+        self._depth_speed_scale = 0.0
 
     @property
     def waypoints(self) -> List[Tuple[float, float, float]]:
@@ -304,6 +305,35 @@ class PointTracker3d:
                 self._xy_enable = True
         elif ez > cfg.depth_lost_gate:
             self._xy_enable = False
+
+    def _depth_surge_scale(self, z: float, z_d: float, dt: float, cfg: GuidanceParams3d) -> float:
+        """Slow surge as depth error leaves the gate. Stop only when depth is lost.
+
+        Surge itself disturbs heave, so the leg must not keep full cruise while
+        depth is off. The slowdown is continuous, and speed comes back over
+        about 2 s after depth re-enters the gate.
+        """
+        if not self._xy_enable:
+            self._depth_speed_scale = 0.0
+            return 0.0
+        ez = abs(z - z_d)
+        gate = max(float(cfg.depth_gate), 1e-3)
+        lost = max(float(cfg.depth_lost_gate), gate + 1e-3)
+        if ez <= gate:
+            target = 1.0
+        elif ez >= lost:
+            target = 0.0
+        else:
+            target = (lost - ez) / (lost - gate)
+        # First arming, already inside the depth gate, starts at the commanded speed.
+        if self._depth_speed_scale <= 0.0 and target >= 1.0:
+            self._depth_speed_scale = 1.0
+        elif target <= self._depth_speed_scale:
+            self._depth_speed_scale = target
+        else:
+            rise = max(0.0, dt) / 2.0
+            self._depth_speed_scale = min(target, self._depth_speed_scale + rise)
+        return float(self._depth_speed_scale)
 
     def _pose_step(
         self,
@@ -525,6 +555,7 @@ class PointTracker3d:
                 if dz_leg > 1e-6:
                     glide_vz = max(0.01, float(cfg.glide_heave_speed))
                     u_d = min(u_d, glide_vz * seg_len / dz_leg)
+                u_d *= self._depth_surge_scale(z, z_d, dt, cfg)
 
             yaw_err_deg = 0.0 if yaw_err is None else math.degrees(abs(yaw_err))
             status = (

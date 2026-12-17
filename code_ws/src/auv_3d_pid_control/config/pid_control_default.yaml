@@ -51,7 +51,7 @@ controller_pid:
     kd_v: 0.10
     u_integral_limit: 0.5
     v_integral_limit: 0.5
-    max_surge_speed: 0.30
+    max_surge_speed: 0.50
     max_sway_speed: 0.20
     # 2D cmd → 3D axis force with equal horizontal PWM (320 / (0.35355*300) ≈ 3.0).
     # Speed mode is capped by max_*_speed * this (0.90 / 0.60), not by lim_surge/lim_sway.
