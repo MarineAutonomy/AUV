@@ -3,7 +3,7 @@
 Ordered, fail-closed bring-up via vehicle agent `:9123`:
 
 1. `01_apply_udev` → `state/udev=APPLIED`
-2. `02_sensors` → start **all** nav + perception devices in parallel; record `state/nav_sensors=ON` and `state/perception_sensors=ON` separately as each subset is ready
+2. `02_sensors` → start **all** nav + perception devices, including the Uno light node, in parallel; record `state/nav_sensors=ON` and `state/perception_sensors=ON` separately as each subset is ready
 3. `03_navigation` → `state/navigation=ACTIVE` (requires `nav_sensors=ON` only)
 4. `04_nav_integrity` → wait until `/guidance/nav_ok` true (filter ready + healthy odom) → `state/nav_integrity=OK`
 5. `05_perception_safety` → `state/perception_safety=OK` (requires `perception_sensors=ON` only)

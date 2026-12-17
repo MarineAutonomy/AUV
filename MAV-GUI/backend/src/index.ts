@@ -1733,30 +1733,30 @@ function sensorStartCommand(id: SensorId, opts?: SensorStartParams): string {
 function sensorStopPattern(id: SensorId): string {
   switch (id) {
     case "dvl":
-      return "dvl";
+      return "dvl_a50";
     case "sbg":
       // Driver processes only — bare "sbg" matches HTTP paths like /api/sbg/...
       return "sbg_device|sbg_driver|sbg_device_launch|sbg_device_mag|mag_calibration";
     case "ping2":
       return "ping1d_node";
     case "ping360":
-      return "ping360";
+      return "ping360.py";
     case "frontcam":
       // Kill anything still bound to the device path (incl. stuck wrappers).
       return "video_device:=/dev/frontcam";
     case "bottomcam":
       return "video_device:=/dev/bottomcam";
     case "modem":
-      return "modem";
+      return "modem_node";
     case "bar30_ps":
-      // Exact Mega bridge — bare "arduino_ps" would also kill uno_light.
-      return "arduino_ps arduino_ps|ms5837|bar30";
+      // Installed child is .../arduino_ps/arduino_ps. Do not match uno_light or the status URL.
+      return "arduino_ps/arduino_ps|arduino_ps arduino_ps";
     case "uno_light":
-      return "arduino_ps uno_light|uno_light.py";
+      return "arduino_ps/uno_light|arduino_ps uno_light|uno_light.py";
     case "sidescan":
-      return "sidescan";
+      return "sidescan_ros2|sidescan_node|sidescan.launch";
     case "frontscan":
-      return "frontscan";
+      return "frontscan_node|frontscan_ros2";
   }
 }
 
@@ -1784,7 +1784,7 @@ function sensorStatusProbeOne(id: SensorId): string {
       `if pgrep -u mavlab -af ${shSingleQuote("v4l2_camera")} 2>/dev/null ` +
       `| grep -E ${shSingleQuote("v4l2_camera_node|v4l2_camera ")} ` +
       `| grep -F ${shSingleQuote(ns)} ` +
-      `| grep -vE ${shSingleQuote("pgrep|bash -lc|bash -ic|bash -c|docker exec|sleep ")} | grep -q .; ` +
+      `| grep -vE ${shSingleQuote("pgrep|curl|wget|bash -lc|bash -ic|bash -c|docker exec|sleep ")} | grep -q .; ` +
       `then echo running; else echo stopped; fi`
     );
   }
@@ -1792,14 +1792,14 @@ function sensorStatusProbeOne(id: SensorId): string {
   if (id === "sbg") {
     return (
       `if pgrep -u mavlab -af ${shSingleQuote("sbg")} 2>/dev/null ` +
-      `| grep -vE ${shSingleQuote("pgrep|bash -lc|bash -ic|docker exec|sbg_device_mag|mag_calibration")} ` +
+      `| grep -vE ${shSingleQuote("pgrep|curl|wget|bash -lc|bash -ic|docker exec|sbg_device_mag|mag_calibration")} ` +
       `| grep -E ${shSingleQuote("sbg_device_launch|sbg_driver|sbg_device")} | grep -q .; ` +
       `then echo running; else echo stopped; fi`
     );
   }
   return (
     `if pgrep -u mavlab -af ${shSingleQuote(pattern)} 2>/dev/null ` +
-    `| grep -vE ${shSingleQuote("pgrep|bash -lc|bash -ic|docker exec")} | grep -q .; ` +
+    `| grep -vE ${shSingleQuote("pgrep|curl|wget|bash -lc|bash -ic|docker exec")} | grep -q .; ` +
     `then echo running; else echo stopped; fi`
   );
 }
@@ -1834,21 +1834,21 @@ function sensorStatusProbeInner(): string {
         `if pgrep -u mavlab -af ${shSingleQuote("v4l2_camera")} 2>/dev/null ` +
         `| grep -E ${shSingleQuote("v4l2_camera_node|v4l2_camera ")} ` +
         `| grep -F ${shSingleQuote(ns)} ` +
-        `| grep -vE ${shSingleQuote("pgrep|bash -lc|bash -ic|bash -c|docker exec|sleep ")} | grep -q .; ` +
+        `| grep -vE ${shSingleQuote("pgrep|curl|wget|bash -lc|bash -ic|bash -c|docker exec|sleep ")} | grep -q .; ` +
         `then echo ${id}:running; else echo ${id}:stopped; fi`
       );
     }
     if (id === "sbg") {
       return (
         `if pgrep -u mavlab -af ${shSingleQuote("sbg")} 2>/dev/null ` +
-        `| grep -vE ${shSingleQuote("pgrep|bash -lc|bash -ic|docker exec|sbg_device_mag|mag_calibration")} ` +
+        `| grep -vE ${shSingleQuote("pgrep|curl|wget|bash -lc|bash -ic|docker exec|sbg_device_mag|mag_calibration")} ` +
         `| grep -E ${shSingleQuote("sbg_device_launch|sbg_driver|sbg_device")} | grep -q .; ` +
         `then echo ${id}:running; else echo ${id}:stopped; fi`
       );
     }
     return (
       `if pgrep -u mavlab -af ${shSingleQuote(pattern)} 2>/dev/null ` +
-      `| grep -vE ${shSingleQuote("pgrep|bash -lc|bash -ic|docker exec")} | grep -q .; ` +
+      `| grep -vE ${shSingleQuote("pgrep|curl|wget|bash -lc|bash -ic|docker exec")} | grep -q .; ` +
       `then echo ${id}:running; else echo ${id}:stopped; fi`
     );
   });

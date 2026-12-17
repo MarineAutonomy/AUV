@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Service 2: start navigation + perception sensors together (parallel POSTs).
+# Service 2: start navigation + perception sensors, including Uno lights (parallel POSTs).
 # Records state/nav_sensors and state/perception_sensors separately when each
 # subset is ready — navigation (03) and safety (05) keep their own gates.
 set -euo pipefail

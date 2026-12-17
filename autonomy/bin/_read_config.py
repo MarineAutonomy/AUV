@@ -6,7 +6,7 @@ import re
 import sys
 from typing import Any, Dict, List
 
-DEFAULT_NAV_SENSORS = "dvl,sbg,ping2,bar30_ps"
+DEFAULT_NAV_SENSORS = "dvl,sbg,ping2,bar30_ps,uno_light"
 DEFAULT_PERC_SENSORS = "ping360,frontscan,bottomcam,frontcam"
 
 

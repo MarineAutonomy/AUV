@@ -183,20 +183,23 @@ def frontscan_start_cmd(params: Optional[dict] = None) -> str:
     )
 
 
+# Real process markers. Do not use the sensor id alone: start/status URLs and
+# curl command lines contain that id and used to look like a running node.
 STOP_PATTERNS: Dict[str, str] = {
-    "dvl": "dvl",
+    "dvl": "dvl_a50",
     # Match driver processes only — bare "sbg" also kills curl/HTTP paths containing /sbg/.
     "sbg": "sbg_device|sbg_driver|sbg_device_launch|sbg_device_mag|mag_calibration",
     "ping2": "ping1d_node",
-    "ping360": "ping360",
+    "ping360": "ping360.py",
     "frontcam": "video_device:=/dev/frontcam",
     "bottomcam": "video_device:=/dev/bottomcam",
-    "modem": "modem",
-    # Do not use bare "arduino_ps" — that also matches uno_light.
-    "bar30_ps": "arduino_ps arduino_ps|ms5837|bar30",
-    "uno_light": "arduino_ps uno_light|uno_light.py",
-    "sidescan": "sidescan",
-    "frontscan": "frontscan",
+    "modem": "modem_node",
+    # Match the Mega bridge binary or `ros2 run arduino_ps arduino_ps`.
+    # The installed child path is .../arduino_ps/arduino_ps, with a slash.
+    "bar30_ps": "arduino_ps/arduino_ps|arduino_ps arduino_ps",
+    "uno_light": "arduino_ps/uno_light|arduino_ps uno_light|uno_light.py",
+    "sidescan": "sidescan_ros2|sidescan_node|sidescan.launch",
+    "frontscan": "frontscan_node|frontscan_ros2",
 }
 
 # Udev symlink basenames required before On. None = no USB symlink gate
@@ -216,7 +219,8 @@ SENSOR_DEV_SYMLINKS: Dict[str, Optional[List[str]]] = {
 }
 
 NOISE_RE = re.compile(
-    r"pgrep|\bgrep\b|bash -lc|bash -ic|bash -c|docker exec|mav_sensor_agent|mav_vehicle_agent|sleep "
+    r"pgrep|\bgrep\b|\bcurl\b|\bwget\b|bash -lc|bash -ic|bash -c|docker exec|"
+    r"mav_sensor_agent|mav_vehicle_agent|/sensors/status/|/sensors/start/|sleep "
 )
 
 SYMLINK_RE = re.compile(r'SYMLINK\+="([^"]+)"')
@@ -237,10 +241,11 @@ def source_ros() -> None:
         os.environ[k.decode("utf-8", "replace")] = v.decode("utf-8", "replace")
 
 
-def _pgrep_lines(pattern: str) -> List[str]:
+def _user_cmdlines() -> List[str]:
+    """Live mavlab command lines, excluding probes and the agent itself."""
     try:
         out = subprocess.check_output(
-            ["bash", "-lc", f"pgrep -u mavlab -af {pattern!r} || true"],
+            ["bash", "-lc", "pgrep -u mavlab -af . 2>/dev/null || true"],
             text=True,
             stderr=subprocess.DEVNULL,
         )
@@ -251,6 +256,10 @@ def _pgrep_lines(pattern: str) -> List[str]:
         for ln in out.splitlines()
         if ln.strip() and not NOISE_RE.search(ln)
     ]
+
+
+def _pgrep_lines(pattern: str) -> List[str]:
+    return [ln for ln in _user_cmdlines() if re.search(pattern, ln)]
 
 
 def _is_sbg_mag_cmdline(ln: str) -> bool:
@@ -269,42 +278,31 @@ def _is_sbg_normal_cmdline(ln: str) -> bool:
     )
 
 
-def running(sensor_id: str) -> bool:
+def _line_matches_sensor(sensor_id: str, ln: str) -> bool:
     if sensor_id in ("frontcam", "bottomcam"):
         # Only count a live v4l2_camera_node — not a shell wrapper whose cmdline
         # embeds the same strings (that caused green → red flicker after On).
+        if "v4l2_camera_node" not in ln and "v4l2_camera " not in ln:
+            return False
         device = STOP_PATTERNS[sensor_id]
         ns = "__ns:=/front" if sensor_id == "frontcam" else "__ns:=/bottom"
-        for ln in _pgrep_lines("v4l2_camera"):
-            if "v4l2_camera_node" not in ln and "v4l2_camera " not in ln:
-                continue
-            if device in ln or ns in ln:
-                return True
-        return False
+        return device in ln or ns in ln
 
     # Sensors SBG light = normal driver only. Mag-calib must not turn it green.
     if sensor_id == "sbg":
-        return any(_is_sbg_normal_cmdline(ln) for ln in _pgrep_lines("sbg"))
+        return _is_sbg_normal_cmdline(ln)
+
+    if sensor_id == "bar30_ps":
+        if "uno_light" in ln:
+            return False
+        return "arduino_ps/arduino_ps" in ln or "arduino_ps arduino_ps" in ln
 
     pat = STOP_PATTERNS.get(sensor_id, sensor_id)
-    # bar30 uses alternation — pgrep -f with | needs care; use grep.
-    if "|" in pat:
-        try:
-            out = subprocess.check_output(
-                [
-                    "bash",
-                    "-lc",
-                    f"pgrep -u mavlab -af . 2>/dev/null | grep -E {pat!r} "
-                    f"| grep -vE 'pgrep|grep|bash -lc|bash -ic|bash -c|docker exec|"
-                    f"mav_sensor_agent|mav_vehicle_agent|sleep ' || true",
-                ],
-                text=True,
-                stderr=subprocess.DEVNULL,
-            )
-            return bool(out.strip())
-        except Exception:
-            return False
-    return len(_pgrep_lines(pat)) > 0
+    return re.search(pat, ln) is not None
+
+
+def running(sensor_id: str) -> bool:
+    return any(_line_matches_sensor(sensor_id, ln) for ln in _user_cmdlines())
 
 
 def sbg_mag_running() -> bool:
@@ -411,26 +409,26 @@ def _dvl_reset_after_start() -> None:
         pass
 
 
+def _stop_match(sensor_id: str, ln: str) -> bool:
+    # Stop may also clear a stuck camera wrapper or the mag-calib SBG node.
+    if sensor_id in ("frontcam", "bottomcam"):
+        return STOP_PATTERNS[sensor_id] in ln
+    if sensor_id == "sbg":
+        return _is_sbg_normal_cmdline(ln) or _is_sbg_mag_cmdline(ln)
+    return _line_matches_sensor(sensor_id, ln)
+
+
 def stop_sensor(sensor_id: str) -> None:
-    pat = STOP_PATTERNS[sensor_id]
-    # Patterns with | need grep -E (same as running() for bar30).
-    if "|" in pat:
-        subprocess.run(
-            [
-                "bash",
-                "-lc",
-                f"pgrep -u mavlab -af . 2>/dev/null | grep -E {pat!r} "
-                f"| grep -vE 'pgrep|grep|bash -lc|bash -ic|bash -c|docker exec|"
-                f"mav_sensor_agent|mav_vehicle_agent|curl |wget ' "
-                f"| awk '{{print $1}}' | xargs -r kill -9 >/dev/null 2>&1 || true",
-            ],
-            check=False,
-        )
+    pids: List[str] = []
+    for ln in _user_cmdlines():
+        if not _stop_match(sensor_id, ln):
+            continue
+        pid = ln.split(None, 1)[0]
+        if pid.isdigit():
+            pids.append(pid)
+    if not pids:
         return
-    subprocess.run(
-        ["bash", "-lc", f"pkill -u mavlab -9 -f {pat!r} >/dev/null 2>&1 || true"],
-        check=False,
-    )
+    subprocess.run(["kill", "-9", *pids], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def run_ros_cmd(cmd: str, timeout_s: float = 30.0) -> Tuple[int, str, str]:

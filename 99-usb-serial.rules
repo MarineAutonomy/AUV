@@ -8,7 +8,7 @@ SUBSYSTEMS=="usb", ATTRS{product}=="u-blox GNSS receiver", SYMLINK+="ardusimple"
 SUBSYSTEMS=="usb", ATTRS{idVendor}=="2341", ATTRS{idProduct}=="0042", ATTRS{serial}=="0353637333235141A012", SYMLINK+="arduino_mega", GROUP="dialout", MODE="0660"
 
 # Arduino UNO WiFi R4
-SUBSYSTEMS=="usb", ATTRS{idVendor}=="2341", ATTRS{idProduct}=="1002", ATTRS{serial}=="B43A453382C0", SYMLINK+="arduino_uno", GROUP="dialout", MODE="0660"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="2341", ATTRS{idProduct}=="1002", ATTRS{serial}=="B43A453382C0", SYMLINK+="arduino_uno", GROUP="dialout", MODE="0660"
 
 # Ping2 - Echosounder
 SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6015", ATTRS{serial}=="DP05HK4F", SYMLINK+="ping2", GROUP="dialout", MODE="0660"

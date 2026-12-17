@@ -28,10 +28,24 @@ from std_msgs.msg import Float32
 
 from rcl_interfaces.msg import SetParametersResult
 
-# from brping import Ping1D
-import importlib
-module_name = "ping_sonar_ros.ping-python.brping.ping1d"
-module = importlib.import_module(module_name)
+# The ROS overlay puts sidescan_ros2's brping ahead of this package. That copy
+# reuses Ping message id 1211 for S500 altitude (altitude_mm, quality). Ping1D
+# distance_simple is the same id, with fields distance and confidence. Loading
+# the sidescan definitions makes every range reply look incomplete, the getter
+# raises AttributeError, and this node publishes nothing.
+# Bind the vendored Ping1D library before importing brping.
+import os
+import sys
+
+_PING_PYTHON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ping-python")
+if _PING_PYTHON in sys.path:
+    sys.path.remove(_PING_PYTHON)
+sys.path.insert(0, _PING_PYTHON)
+for _name in list(sys.modules):
+    if _name == "brping" or _name.startswith("brping."):
+        del sys.modules[_name]
+
+from brping.ping1d import Ping1D
 
 class Ping1dComponent(Node):
   def __init__(self):
@@ -68,7 +82,7 @@ class Ping1dComponent(Node):
     import time
     import serial as _serial
     self.baudrate = 115200
-    self.ping = module.Ping1D()
+    self.ping = Ping1D()
     print("Opening %s at %d bps" % (self.port, self.baudrate))
     self.ping.iodev = _serial.Serial(self.port, self.baudrate, write_timeout=1.0)
     ok = False

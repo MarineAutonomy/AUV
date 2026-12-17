@@ -11,8 +11,8 @@ services:
   nav_sensors:
     enabled: true
     timeout_s: 90
-    # Arduino depth = bar30_ps
-    ids: dvl,sbg,ping2,bar30_ps
+    # Arduino depth = bar30_ps. Uno lights start after the Mega bridge.
+    ids: dvl,sbg,ping2,bar30_ps,uno_light
 
   perception_sensors:
     enabled: true
