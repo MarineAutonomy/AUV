@@ -1,11 +1,21 @@
-# Autonomy boot services (udev → sensors → nav → integrity → safety → control3d).
+# Autonomy boot services (containers → udev → sensors → dvl reset → nav → integrity → safety → control3d → mission).
 agent_url: http://127.0.0.1:9123
 wait_agent_timeout_s: 180
 stage_delay_s: 1
 ensure_compose: true
 compose_file: .devcontainer/docker-compose.yml
+compose_override: .devcontainer/docker-compose.lan.yml
+compose_project: auv
+compose_workdir: .devcontainer
 
 services:
+  # 0) Always-on containers. Compose service names, not container names.
+  # foxglove_bridge and sim_bridge are left out of this start.
+  containers:
+    enabled: true
+    timeout_s: 180
+    services: sookshma,rosbridge,web_video_server,vehicle_agent
+
   udev: true
 
   nav_sensors:
@@ -19,6 +29,11 @@ services:
     timeout_s: 120
     ids: ping360,frontscan,bottomcam,frontcam
 
+  # 3) Reset DVL dead reckoning after sensors are on, before navigation.
+  dvl_reset:
+    enabled: true
+    timeout_s: 20
+
   navigation:
     enabled: true
     timeout_s: 90
@@ -29,12 +44,20 @@ services:
     enabled: true
     timeout_s: 180
 
-  # 5) FrontScan keep-out (auv_safety) — after perception sensors ON.
+  # 6) FrontScan keep-out (auv_safety). Code stays; autonomy leaves it stopped for now.
   perception_safety:
-    enabled: true
+    enabled: false
     timeout_s: 60
 
-  # 6) Wet 3D PID (after nav_ok + safety). Mutual exclusion with 2D control.
+  # 7) Wet 3D PID (after nav_ok). Safety gate applies only when perception_safety is enabled.
   control3d:
     enabled: true
     timeout_s: 60
+
+  # 8) 3D mission. Change name to one autonomy/missions/<name>.yaml file:
+  # point_tracking_ilos, point_tracking_los, depth_control, station_keeping, dwell, circle.
+  # Left off until that mission is meant to start after the controller.
+  mission:
+    enabled: true
+    name: point_tracking_ilos
+    timeout_s: 30

@@ -672,7 +672,10 @@ export async function vehicleAgentRosbagPlaybackStop(t: TargetLike) {
 export async function vehicleAgentDvlCommand(
   t: TargetLike,
   kind: "calibrate" | "reset"
-): Promise<{ handled: boolean; result?: { code: number; stdout: string; stderr: string } }> {
+): Promise<{
+  handled: boolean;
+  result?: { code: number; stdout: string; stderr: string; response?: unknown };
+}> {
   const via = await agentJson(t, `/dvl/${kind}`, { method: "POST" }, SENSOR_CMD_TIMEOUT_MS);
   if (!via.handled || via.json == null) return { handled: false };
   const j = via.json;
@@ -682,6 +685,7 @@ export async function vehicleAgentDvlCommand(
       code: Number(j.code ?? (j.ok ? 0 : 1)),
       stdout: String(j.stdout ?? "") + (j.via ? `\nvia ${j.via}\n` : ""),
       stderr: String(j.stderr ?? j.error ?? ""),
+      response: j.response,
     },
   };
 }

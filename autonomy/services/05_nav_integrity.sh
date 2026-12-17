@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Service 4: navigation integrity — process up AND nav_ok true.
+# Service 5: navigation integrity — process up AND nav_ok true.
 # Requires navigation=ACTIVE. Fail-closed: wait for filter_ready + healthy odom
 # (/guidance/nav_ok) before recording OK. (Nav start also co-starts the watcher.)
 set -euo pipefail

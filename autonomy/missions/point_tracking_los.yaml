@@ -1,0 +1,9 @@
+# 3D point tracking, LOS. Selected by services.mission.name: point_tracking_los
+# Waypoints are NED metres: x north, y east, z down. Edit these before a wet run.
+# Defaults match code_ws/src/auv_3d_missions/config/point_tracking/point_tracking_los_3d.yaml
+u_cruise: 0.18
+glide_heave_speed: 0.12
+waypoint_1: 0.0, 0.0, 0.0
+waypoint_2: 1.0, 0.0, 0.2
+waypoint_3: 1.0, 1.0, 0.2
+waypoint_4: 0.0, 1.0, 0.0

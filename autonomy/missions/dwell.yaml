@@ -1,0 +1,13 @@
+# 3D roll dwell. Selected by services.mission.name: dwell
+# Target is NED metres from the navigation origin.
+# Defaults match code_ws/src/auv_3d_missions/config/dwell/dwell_3d.yaml
+x: 0.0
+y: 0.0
+z: 1.0
+pitch: 0.0
+yaw: 0.0
+approach_speed: 0.15
+initial_hold_s: 10.0
+cycles: 1
+cycle_hold_s: 10.0
+roll_hold_s: 4.0

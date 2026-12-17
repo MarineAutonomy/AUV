@@ -1,8 +1,16 @@
 #!/usr/bin/env python3
 """Kinematic EKF for the AUV: same topics/sensors as auv_navigation; filter core in navigation.*."""
 
+import os
 import threading
 import time
+
+# Tiny EKF matrices do not benefit from a BLAS thread pool. Leaving the default
+# pool enabled starts several spin-wait threads and delays sensor callbacks.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
 
 import numpy as np
 import rclpy
@@ -576,11 +584,18 @@ class NavigationFilterNode(Node):
         return R
 
     def dvl_a50_callback(self, msg: DVL, sensor: dict):
+        # Record bottom lock as soon as a valid velocity report arrives. The
+        # altitude and EKF updates below can wait on the filter lock; readiness
+        # must not expire just because that work has not finished yet.
+        velocity_valid = bool(msg.velocity_valid)
+        if velocity_valid:
+            self._last_dvl_lock_t = time.monotonic()
+
         # Altitude→depth only with bottom lock (same report as velocity_valid).
         if (
             self._depth_from_altitude
             and self._use_dvl_altitude
-            and bool(msg.velocity_valid)
+            and velocity_valid
             and np.isfinite(msg.altitude)
             and float(msg.altitude) > 0.05
         ):
@@ -591,9 +606,8 @@ class NavigationFilterNode(Node):
                 var=float(sensor.get("default_altitude_variance", 0.002)),
             )
 
-        if not msg.velocity_valid:
+        if not velocity_valid:
             return
-        self._last_dvl_lock_t = time.monotonic()
         y = np.array([[msg.velocity.x], [msg.velocity.y], [msg.velocity.z]])
         r_bs_b = np.array(sensor["sensor_location"])
         Theta_bs = np.array(sensor["sensor_orientation"])
@@ -1007,7 +1021,10 @@ def main():
     th, cov = calculate_threshold(dt, n_actuators)
     ekf = NavEKF(dt, n_states=15 + n_actuators, n_inp=n_actuators, pro_noise_cov=cov)
 
-    executor = MultiThreadedExecutor()
+    # One callback at a time. The default callback group is already mutually
+    # exclusive, and a multi-thread executor was leaving DVL callbacks unserved
+    # for seconds while /dvl/data kept publishing valid bottom lock.
+    executor = SingleThreadedExecutor()
     apply_prefix = vessel["agents"][0].get("apply_prefix", False)
     nav = NavigationFilterNode(
         vessel,

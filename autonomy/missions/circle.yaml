@@ -1,0 +1,10 @@
+# 3D circle. Selected by services.mission.name: circle
+# Centre and depth are NED metres. direction is cw or ccw. laps 0 runs until stopped.
+# Defaults match code_ws/src/auv_3d_missions/config/circle/circle_3d.yaml
+center_x: 0.0
+center_y: 0.0
+radius: 2.0
+depth: 1.0
+direction: cw
+laps: 1.0
+u_cruise: 0.15

@@ -1,0 +1,10 @@
+# 3D station keeping. Selected by services.mission.name: station_keeping
+# Target is NED metres from the navigation origin. The mission holds until stopped.
+# Defaults match code_ws/src/auv_3d_missions/config/station_keeping/station_keeping_3d.yaml
+x: 0.0
+y: -5.0
+z: 1.0
+roll: 0.0
+pitch: 0.0
+yaw: 0.0
+approach_speed: 0.15

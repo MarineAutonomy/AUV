@@ -4,7 +4,8 @@ Same guidance as 2D point tracking in the horizontal plane, depth as a target:
   while tracking:  /guidance/reference       [u_d, 0, psi_d]   (controller speed mode)
                    /guidance/depth_reference [z_d, phi_d, theta_d, psi_d] (z_d along the leg)
   after last WP:   /guidance/pose_reference  [x_f, y_f, z_f, phi_f, theta_f, psi_f] (pose mode =
-                   station keeping on the final waypoint)
+                   station keeping on the final waypoint). Once that hold is reached, the
+                   mission holds it for final_hold_s (default 30 s) and then finishes.
   always:          /guidance/xy_enable — false until |z - z_d| <= depth_gate (as SK)
 Roll/pitch are level (0) unless the waypoints carry them: the leg toward waypoint k holds
 that waypoint's roll/pitch. Along the path yaw follows LOS/ILOS. A waypoint that has a yaw
@@ -178,6 +179,8 @@ class GuidanceParams3d:
     pose_att_tol_deg: float = 5.0
     pose_settle_s: float = 1.0
     pose_timeout_s: float = 30.0
+    # After the final waypoint is being held, stay there this long, then finish.
+    final_hold_s: float = 30.0
 
 
 @dataclass
@@ -220,6 +223,8 @@ class PointTracker3d:
         self._settled_idx = -1  # highest exact-pose waypoint already settled
         self._settle_t = 0.0
         self._arrive_elapsed = 0.0
+        self._final_hold_t = 0.0
+        self._finished = False
 
     @property
     def waypoints(self) -> List[Tuple[float, float, float]]:
@@ -232,6 +237,10 @@ class PointTracker3d:
     @property
     def done(self) -> bool:
         return self._done
+
+    @property
+    def finished(self) -> bool:
+        return self._finished
 
     def _leg_roll_pitch(self, i1: int) -> Tuple[float, float]:
         """Roll/pitch held while heading to waypoint i1."""
@@ -322,17 +331,62 @@ class PointTracker3d:
             status=status,
         )
 
+    def _holding_final(
+        self,
+        x: float,
+        y: float,
+        z: float,
+        yaw: Optional[float],
+        roll: Optional[float],
+        pitch: Optional[float],
+        cfg: GuidanceParams3d,
+    ) -> bool:
+        xf, yf, zf = self._waypoints[-1]
+        roll_f, pitch_f, yaw_f = self._attitudes[-1]
+        dist = math.sqrt((xf - x) ** 2 + (yf - y) ** 2 + (zf - z) ** 2)
+        if dist > cfg.acceptance_radius or abs(z - zf) > cfg.depth_gate:
+            return False
+        if yaw_f is None:
+            return True
+        if yaw is None or abs(wrap_to_pi(yaw_f - yaw)) > math.radians(cfg.pose_att_tol_deg):
+            return False
+        tol = math.radians(cfg.pose_att_tol_deg)
+        if roll is not None and abs(wrap_to_pi(roll_f - roll)) > tol:
+            return False
+        if pitch is not None and abs(wrap_to_pi(pitch_f - pitch)) > tol:
+            return False
+        return True
+
     def _hold_final(
-        self, x: float, y: float, z: float, yaw: Optional[float], cfg: GuidanceParams3d
+        self,
+        x: float,
+        y: float,
+        z: float,
+        yaw: Optional[float],
+        dt: float,
+        cfg: GuidanceParams3d,
+        roll: Optional[float] = None,
+        pitch: Optional[float] = None,
     ) -> GuidanceStep3d:
         xf, yf, zf = self._waypoints[-1]
         roll_f, pitch_f, yaw_f = self._attitudes[-1]
         dist = math.sqrt((xf - x) ** 2 + (yf - y) ** 2 + (zf - z) ** 2)
-        state = (
-            "completed (holding final waypoint)"
-            if dist <= cfg.acceptance_radius
-            else "finishing: going to final waypoint"
-        )
+        holding = self._holding_final(x, y, z, yaw, roll, pitch, cfg)
+        if holding:
+            self._final_hold_t += max(0.0, dt)
+        else:
+            self._final_hold_t = 0.0
+        if self._final_hold_t >= max(0.0, cfg.final_hold_s):
+            self._finished = True
+        if self._finished:
+            state = "finished"
+        elif holding:
+            state = (
+                f"completed (holding final waypoint) "
+                f"hold={self._final_hold_t:.1f}/{cfg.final_hold_s:.1f}s"
+            )
+        else:
+            state = "finishing: going to final waypoint"
         # Update _xy_enable before formatting status so xy_en matches published value.
         if self._psi_hold is None:
             self._psi_hold = yaw if yaw is not None else 0.0
@@ -390,7 +444,7 @@ class PointTracker3d:
         for _ in range(len(self._waypoints) + 1):
             if self._done or self._idx + 1 >= len(self._waypoints):
                 self._done = True
-                return self._hold_final(x, y, z, yaw, cfg)
+                return self._hold_final(x, y, z, yaw, dt, cfg, roll, pitch)
 
             i0 = self._idx
             i1 = i0 + 1
@@ -513,15 +567,17 @@ class PointTracker3d:
                 status=status,
             )
 
-        return self._hold_final(x, y, z, yaw, cfg)
+        return self._hold_final(x, y, z, yaw, dt, cfg, roll, pitch)
 
 
 try:
+    import rclpy
     from nav_msgs.msg import Odometry
     from rcl_interfaces.msg import ParameterDescriptor
     from rclpy.node import Node
     from std_msgs.msg import Bool, Float64MultiArray, String
 except ImportError:  # Allows unit-testing PointTracker3d without a sourced ROS workspace.
+    rclpy = None  # type: ignore[assignment]
     Odometry = None  # type: ignore[assignment,misc]
     ParameterDescriptor = None  # type: ignore[assignment,misc]
     Node = object  # type: ignore[assignment,misc]
@@ -570,6 +626,7 @@ class PointTracking3d(Node):
         self.declare_parameter("pose_att_tol_deg", 5.0)
         self.declare_parameter("pose_settle_s", 1.0)
         self.declare_parameter("pose_timeout_s", 30.0)
+        self.declare_parameter("final_hold_s", 30.0)
 
         p = self.get_parameter
         waypoints = normalize_waypoints(
@@ -635,6 +692,7 @@ class PointTracking3d(Node):
             pose_att_tol_deg=float(p("pose_att_tol_deg").value),
             pose_settle_s=float(p("pose_settle_s").value),
             pose_timeout_s=float(p("pose_timeout_s").value),
+            final_hold_s=float(p("final_hold_s").value),
         )
 
     def _on_timer(self) -> None:
@@ -680,3 +738,7 @@ class PointTracking3d(Node):
         status = String()
         status.data = out.status
         self._status_pub.publish(status)
+        if self._tracker.finished:
+            self.get_logger().info(f"{out.status}; mission finished")
+            if rclpy is not None and rclpy.ok():
+                rclpy.shutdown()

@@ -1,0 +1,5 @@
+# 3D depth-control hover. Selected by services.mission.name: depth_control
+# depth is NED z (m), positive down. The mission holds this depth until stopped.
+# Defaults match code_ws/src/auv_3d_missions/config/depth_control/depth_control_3d.yaml
+depth: 1.0
+dive_speed: 0.15

@@ -122,12 +122,20 @@ def main() -> int:
         cfg = parse_simple_yaml(f.read())
 
     services = cfg.get("services") or {}
+    containers = services.get("containers") or {}
     nav_s = services.get("nav_sensors") or {}
     perc_s = services.get("perception_sensors") or {}
+    dvl_reset = services.get("dvl_reset") or {}
     navigation = services.get("navigation") or {}
     nav_integrity = services.get("nav_integrity") or {}
     perception_safety = services.get("perception_safety") or {}
     control3d = services.get("control3d") or {}
+    mission = services.get("mission") or {}
+    mission_name = "point_tracking_ilos"
+    if isinstance(mission, dict) and mission.get("name"):
+        mission_name = str(mission.get("name")).strip()
+    if not re.fullmatch(r"[A-Za-z0-9_]+", mission_name or ""):
+        raise ValueError(f"services.mission.name must be a mission file stem (got {mission_name!r})")
 
     exports = {
         "AGENT_URL": str(cfg.get("agent_url") or "http://127.0.0.1:9123").rstrip("/"),
@@ -135,6 +143,14 @@ def main() -> int:
         "STAGE_DELAY_S": str(int(cfg.get("stage_delay_s") or 5)),
         "ENSURE_COMPOSE": bool_sh(cfg.get("ensure_compose", True)),
         "COMPOSE_FILE": str(cfg.get("compose_file") or ".devcontainer/docker-compose.yml"),
+        "COMPOSE_OVERRIDE": str(cfg.get("compose_override") or ""),
+        "COMPOSE_PROJECT": str(cfg.get("compose_project") or "auv"),
+        "COMPOSE_WORKDIR": str(cfg.get("compose_workdir") or ".devcontainer"),
+        "SVC_CONTAINERS": svc_enabled(containers, True),
+        "SVC_CONTAINERS_TIMEOUT_S": svc_timeout(containers, 180),
+        "SVC_CONTAINERS_SERVICES": ids_csv(containers, "sookshma,rosbridge,web_video_server,vehicle_agent")
+        if not (isinstance(containers, dict) and containers.get("services"))
+        else ",".join(p.strip() for p in str(containers.get("services")).split(",") if p.strip()),
         "SVC_UDEV": bool_sh(services.get("udev", True)),
         "SVC_NAV_SENSORS": svc_enabled(nav_s, True),
         "SVC_NAV_SENSORS_IDS": ids_csv(nav_s, DEFAULT_NAV_SENSORS),
@@ -142,6 +158,8 @@ def main() -> int:
         "SVC_PERC_SENSORS": svc_enabled(perc_s, True),
         "SVC_PERC_SENSORS_IDS": ids_csv(perc_s, DEFAULT_PERC_SENSORS),
         "SVC_PERC_SENSORS_TIMEOUT_S": svc_timeout(perc_s, 120),
+        "SVC_DVL_RESET": svc_enabled(dvl_reset, True),
+        "SVC_DVL_RESET_TIMEOUT_S": svc_timeout(dvl_reset, 20),
         "SVC_NAVIGATION": svc_enabled(navigation, True),
         "SVC_NAVIGATION_TIMEOUT_S": svc_timeout(navigation, 90),
         "SVC_NAV_INTEGRITY": svc_enabled(nav_integrity, True),
@@ -150,6 +168,9 @@ def main() -> int:
         "SVC_PERCEPTION_SAFETY_TIMEOUT_S": svc_timeout(perception_safety, 60),
         "SVC_CONTROL3D": svc_enabled(control3d, True),
         "SVC_CONTROL3D_TIMEOUT_S": svc_timeout(control3d, 60),
+        "SVC_MISSION": svc_enabled(mission, False),
+        "SVC_MISSION_NAME": mission_name,
+        "SVC_MISSION_TIMEOUT_S": svc_timeout(mission, 30),
     }
     for k, v in exports.items():
         print(f"{k}={sh_quote(v)}")

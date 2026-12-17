@@ -225,6 +225,54 @@ def test_lead_in_leg_uses_first_waypoint_attitude():
     assert abs(out.depth_ref[1] - math.radians(15.0)) < 1e-9
 
 
+def test_final_hold_finishes_after_hold_time():
+    cfg = GuidanceParams3d(final_hold_s=0.5, acceptance_radius=0.60)
+    tr = PointTracker3d([(0.0, 0.0, 0.5), (1.0, 0.0, 0.5)])
+    tr.step(0.0, 0.0, 0.5, 0.0, 0.1, cfg)
+    out = None
+    for _ in range(12):
+        out = tr.step(1.0, 0.0, 0.5, 0.0, 0.1, cfg)
+        if tr.done:
+            break
+    assert tr.done and out is not None
+    assert not tr.finished
+    assert "holding final waypoint" in out.status
+
+    # Still inside the hold, but the 0.5 s hold has not elapsed yet.
+    for _ in range(3):
+        out = tr.step(1.0, 0.0, 0.5, 0.0, 0.1, cfg)
+    assert out is not None and not tr.finished
+    assert "holding final waypoint" in out.status
+
+    for _ in range(4):
+        out = tr.step(1.0, 0.0, 0.5, 0.0, 0.1, cfg)
+    assert tr.finished
+    assert out is not None and "finished" in out.status
+    assert out.pose_ref is not None
+
+
+def test_final_hold_timer_resets_if_vehicle_leaves_the_hold():
+    cfg = GuidanceParams3d(final_hold_s=0.5, acceptance_radius=0.40)
+    tr = PointTracker3d([(0.0, 0.0, 0.5), (1.0, 0.0, 0.5)])
+    tr.step(0.0, 0.0, 0.5, 0.0, 0.1, cfg)
+    for _ in range(12):
+        tr.step(1.0, 0.0, 0.5, 0.0, 0.1, cfg)
+        if tr.done:
+            break
+    assert tr.done
+    for _ in range(3):
+        tr.step(1.0, 0.0, 0.5, 0.0, 0.1, cfg)
+    left = tr.step(0.2, 0.0, 0.5, 0.0, 0.1, cfg)
+    assert left is not None and not tr.finished
+    assert "going to final waypoint" in left.status
+    for _ in range(4):
+        out = tr.step(1.0, 0.0, 0.5, 0.0, 0.1, cfg)
+    assert out is not None and not tr.finished
+    for _ in range(3):
+        out = tr.step(1.0, 0.0, 0.5, 0.0, 0.1, cfg)
+    assert tr.finished
+
+
 def test_no_attitudes_keeps_level_and_path_heading():
     cfg = GuidanceParams3d()
     tr = PointTracker3d([(0.0, 0.0, 0.5), (2.0, 0.0, 0.5)])

@@ -1,0 +1,8 @@
+# 3D point tracking, ILOS. Selected by services.mission.name: point_tracking_ilos
+# Waypoints are NED metres: x north, y east, z down. Yaw is degrees.
+# A waypoint with yaw is an exact pose: the vehicle stops, holds that yaw, then continues.
+# After the last waypoint the mission holds that pose.
+u_cruise: 0.18
+glide_heave_speed: 0.12
+waypoint_1: 0.0, -7.0, 1.0, -90
+waypoint_2: 0.0, -2.0, 1.0, 90

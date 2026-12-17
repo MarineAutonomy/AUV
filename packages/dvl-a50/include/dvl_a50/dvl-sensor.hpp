@@ -62,6 +62,7 @@ private:
     std::string position_frame_id;
     TCPSocket *tcpSocket;
     json json_data;
+    std::string rx_buffer_;
 
     DVL_Parameters resolveParameter(std::string param);
     

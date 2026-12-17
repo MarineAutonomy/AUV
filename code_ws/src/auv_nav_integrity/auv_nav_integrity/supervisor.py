@@ -1,9 +1,10 @@
 """Odometry integrity checks → nav_ok (library; no ROS).
 
 Fail-closed until filter_ready. After ready: kinematic health checks.
-Faults latch when configured: once nav_ok becomes False it stays False until
-the process is restarted (wet-deploy safe), except waiting_* reasons before
-the first successful ready edge.
+A filter-ready drop holds nav_ok false only while the filter is not ready.
+When the filter is ready again, nav_ok can return after the settle window.
+Hard odometry faults latch when configured and stay false until the process
+is restarted.
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ from typing import Optional, Tuple
 class NavIntegrityConfig:
     settle_s: float = 3.0  # pose-jump grace after filter becomes ready
     odom_timeout_s: float = 1.0
-    max_pose_jump_m: float = 1.5
+    max_pose_jump_m: float = 2.5
     max_linear_speed_mps: float = 2.5
     max_angular_speed_rps: float = 2.0
     max_roll_rad: float = math.radians(50.0)
@@ -114,16 +115,14 @@ class NavIntegritySupervisor:
             ready = bool(filter_ready)
             if not ready:
                 if self._saw_ready and self.cfg.fault_on_ready_drop:
-                    drop = (filter_stage or "").strip() or "filter_ready_dropped"
-                    if drop in ("ready", "ok"):
-                        drop = "filter_ready_dropped"
-                    status = self._fault(drop)
-                    self._last = status
-                    return status
                 reason = (filter_stage or "").strip() or "waiting_filter_ready"
                 if reason in ("ready", "ok"):
                     reason = "waiting_filter_ready"
-                status = NavIntegrityStatus(
+                if self._saw_ready:
+                    # Hold for this drop only. The next ready edge starts settle again.
+                    self._saw_ready = False
+                    self._ready_t0 = None
+                    self._prev = None
                     nav_ok=False, reason=reason, latched=False
                 )
                 self._last = status

@@ -2369,6 +2369,7 @@ export default function App() {
     const isReset = path === "/api/dvl/reset";
     if (isCalibrate && dvlCalibrating) return;
     if (isReset && dvlResetting) return;
+    let verifyTimer = 0;
     try {
       const expectedResponseTo = path === "/api/dvl/calibrate" ? "calibrate_gyro" : "reset_dead_reckoning";
       if (isCalibrate) {
@@ -2379,71 +2380,95 @@ export default function App() {
         setDvlResetDone(false);
         setDvlResetting(true);
       }
+      const ros = getTeleRos();
+      let sub: any | null = null;
+      const verifyTimeoutMs = (isCalibrate || isReset) ? 30000 : 10000;
+      let finishVerify: ((result: boolean | null) => void) | null = null;
+      const verifiedPromise = new Promise<boolean | null>((resolve) => {
+        let done = false;
+        finishVerify = (result: boolean | null) => {
+          if (done) return;
+          done = true;
+          try {
+            sub?.unsubscribe();
+          } catch {}
+          resolve(result);
+        };
+      });
+      verifyTimer = window.setTimeout(() => finishVerify?.(null), verifyTimeoutMs);
+      if (ros) {
+        try {
+          const messageType = await getTopicTypeViaRosapi(ros, "/dvl/command/response");
+          const roslibType = normalizeRoslibMessageType(messageType);
+          sub = new ROSLIB.Topic({
+            ros,
+            name: "/dvl/command/response",
+            messageType: roslibType,
+            qos: { reliability: "best_effort", durability: "volatile", history: "keep_last", depth: 5 },
+          } as any);
+          sub.subscribe((msg: any) => {
+            const responseTo = String(msg?.response_to ?? "").trim().toLowerCase();
+            const norm = (s: string) => s.replace(/[^a-z0-9]/g, "");
+            const expectedNorm = norm(expectedResponseTo);
+            const responseNorm = norm(responseTo);
+            const matchesExpected =
+              responseNorm === expectedNorm ||
+              responseNorm.includes(expectedNorm) ||
+              expectedNorm.includes(responseNorm);
+            // Some drivers report variant command keys or even blank response_to.
+            // Accept success for current waiting command if response_to is missing.
+            if (!matchesExpected && responseNorm.length > 0) return;
+            appendLog(`[dvl] response_to=${responseTo || "<empty>"} success=${msg?.success === true}\n`);
+            window.clearTimeout(verifyTimer);
+            finishVerify?.(msg?.success === true);
+          });
+        } catch {
+          window.clearTimeout(verifyTimer);
+          finishVerify?.(null);
+        }
+      }
+
       const controller = new AbortController();
-      const reqTimeout = window.setTimeout(() => controller.abort(), 12000);
+      const reqTimeout = window.setTimeout(() => controller.abort(), isReset ? 15000 : 20000);
       const r = await apiFetch(path, { method: "POST", signal: controller.signal });
       window.clearTimeout(reqTimeout);
-      const j = (await r.json().catch(() => null)) as { code?: number; stdout?: string; stderr?: string } | null;
+      const j = (await r.json().catch(() => null)) as {
+        code?: number;
+        stdout?: string;
+        stderr?: string;
+        response?: { success?: boolean; response_to?: string };
+      } | null;
       const code = Number(j?.code ?? (r.ok ? 0 : 1));
       appendLog(`[${path}] exit=${code}\n`);
       if (j?.stdout) appendLog(j.stdout);
       if (j?.stderr) appendLog(`\n[stderr]\n${j.stderr}\n`);
       appendLog("\n");
       if (code !== 0) {
+        window.clearTimeout(verifyTimer);
+        finishVerify?.(null);
         if (isCalibrate) setDvlCalibrating(false);
         if (isReset) setDvlResetting(false);
         return;
       }
 
-      // Do not block the button while waiting for response topic verification.
-      appendLog(`[dvl] command sent, verifying /dvl/command/response (${expectedResponseTo}) in background...\n`);
-      const ros = getTeleRos();
-      if (!ros) {
+      // The vehicle agent waits for the DVL reply before this request returns.
+      // Accept that confirmation even if the rosbridge sample already passed.
+      if (j?.response?.success === true) {
+        window.clearTimeout(verifyTimer);
+        finishVerify?.(true);
+      }
+
+      appendLog(`[dvl] command sent, verifying /dvl/command/response (${expectedResponseTo})...\n`);
+      if (!ros && j?.response?.success !== true) {
         appendLog("[dvl] rosbridge unavailable; cannot verify command response.\n\n");
+        window.clearTimeout(verifyTimer);
+        finishVerify?.(null);
         if (isCalibrate) setDvlCalibrating(false);
         if (isReset) setDvlResetting(false);
         return;
       }
       void (async () => {
-        let sub: any | null = null;
-        const verifyTimeoutMs = (isCalibrate || isReset) ? 30000 : 10000;
-        const verified = await new Promise<boolean | null>(async (resolve) => {
-          let done = false;
-          const finish = (result: boolean | null) => {
-            if (done) return;
-            done = true;
-            try {
-              sub?.unsubscribe();
-            } catch {}
-            resolve(result);
-          };
-
-          const timeout = window.setTimeout(() => finish(null), verifyTimeoutMs);
-          try {
-            const messageType = await getTopicTypeViaRosapi(ros, "/dvl/command/response");
-            const roslibType = normalizeRoslibMessageType(messageType);
-            sub = new ROSLIB.Topic({ ros, name: "/dvl/command/response", messageType: roslibType });
-            sub.subscribe((msg: any) => {
-              const responseTo = String(msg?.response_to ?? "").trim().toLowerCase();
-              const norm = (s: string) => s.replace(/[^a-z0-9]/g, "");
-              const expectedNorm = norm(expectedResponseTo);
-              const responseNorm = norm(responseTo);
-              const matchesExpected =
-                responseNorm === expectedNorm ||
-                responseNorm.includes(expectedNorm) ||
-                expectedNorm.includes(responseNorm);
-              // Some drivers report variant command keys or even blank response_to.
-              // Accept success for current waiting command if response_to is missing.
-              if (!matchesExpected && responseNorm.length > 0) return;
-              appendLog(`[dvl] response_to=${responseTo || "<empty>"} success=${msg?.success === true}\n`);
-              window.clearTimeout(timeout);
-              finish(msg?.success === true);
-            });
-          } catch {
-            window.clearTimeout(timeout);
-            finish(null);
-          }
-        });
+        const verified = await verifiedPromise;
 
         if (verified === true) {
           appendLog(`[dvl] ${expectedResponseTo}: success=true\n\n`);
@@ -2470,10 +2495,11 @@ export default function App() {
         }
       })();
     } catch (e) {
+      if (verifyTimer) window.clearTimeout(verifyTimer);
       appendLog(
         `[${path}] error: ${
           e instanceof DOMException && e.name === "AbortError"
-            ? "request timed out (12s) - backend/SSH might be stuck"
+            ? "request timed out - backend/SSH might be stuck"
             : String(e)
         }\n\n`
       );

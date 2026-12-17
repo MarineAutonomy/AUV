@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Service 2: start navigation + perception sensors, including Uno lights (parallel POSTs).
 # Records state/nav_sensors and state/perception_sensors separately when each
-# subset is ready — navigation (03) and safety (05) keep their own gates.
+# subset is ready — DVL reset (03), navigation (04), and safety (06) keep their own gates.
 set -euo pipefail
 # shellcheck source=../bin/_lib.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../bin" && pwd)/_lib.sh"

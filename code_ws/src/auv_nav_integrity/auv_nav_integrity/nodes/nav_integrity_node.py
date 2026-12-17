@@ -74,7 +74,7 @@ class NavIntegrityNode(Node):
 
         self.declare_parameter("settle_s", 3.0)
         self.declare_parameter("odom_timeout_s", 1.0)
-        self.declare_parameter("max_pose_jump_m", 1.5)
+        self.declare_parameter("max_pose_jump_m", 2.5)
         self.declare_parameter("max_linear_speed_mps", 2.5)
         self.declare_parameter("max_angular_speed_rps", 2.0)
         self.declare_parameter("max_roll_deg", 50.0)
@@ -109,6 +109,7 @@ class NavIntegrityNode(Node):
         self._latest: Optional[OdomSample] = None
         self._filter_ready = False
         self._filter_stage = "waiting_filter_ready"
+        self._last_logged: Optional[tuple[bool, str, bool]] = None
 
         self._ok_pub = self.create_publisher(Bool, str(p("nav_ok_topic").value), 10)
         self._status_pub = self.create_publisher(String, str(p("status_topic").value), 10)

@@ -390,7 +390,7 @@ def test_chain_filter_ready_integrity_control_gates():
     assert control_gate(True, False, True, False) == "neutral"
 
 
-def test_dvl_lock_expiry_drops_ready_and_latches_integrity():
+def test_dvl_lock_expiry_drops_ready_and_holds_integrity():
     cfg = FilterReadyConfig(dvl_lock_timeout_s=2.0)
     flags, _ = evaluate_filter_ready(
         imu_init=True,

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Stop control3d → safety → integrity → nav → sensor groups (reverse of boot).
+# Stop mission → control3d → safety → integrity → nav → sensor groups (reverse of boot).
+# Always-on containers stay up.
 set -euo pipefail
 # shellcheck source=./_lib.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_lib.sh"
@@ -33,12 +34,18 @@ stop_sensor_group() {
   done
 }
 
+# Stop every 3D mission autonomy can start, even if the selected file later changes.
+soft_post "/missions3d/point-tracking/stop"
+soft_post "/missions3d/point-tracking-los/stop"
+soft_post "/missions3d/depth-control/stop"
+soft_post "/missions3d/station-keeping/stop"
+soft_post "/missions3d/dwell/stop"
+soft_post "/missions3d/circle/stop"
 if [[ "${SVC_CONTROL3D}" == "1" ]]; then
   soft_post "/control3d/stop"
 fi
-if [[ "${SVC_PERCEPTION_SAFETY}" == "1" ]]; then
-  soft_post "/safety/stop"
-fi
+# Stop safety even when autonomy leaves it disabled, so a leftover node cannot keep holding XY.
+soft_post "/safety/stop"
 if [[ "${SVC_NAV_INTEGRITY}" == "1" ]]; then
   soft_post "/nav_integrity/stop"
 fi
@@ -52,11 +59,15 @@ if [[ "${SVC_NAV_SENSORS}" == "1" ]]; then
   stop_sensor_group "${SVC_NAV_SENSORS_IDS}"
 fi
 
+clear_state "mission"
+clear_state "mission_name"
 clear_state "control3d"
 clear_state "perception_safety"
 clear_state "nav_integrity"
 clear_state "navigation"
 clear_state "perception_sensors"
+clear_state "dvl_reset"
 clear_state "nav_sensors"
 clear_state "udev"
+clear_state "containers"
 log "Stop finished"

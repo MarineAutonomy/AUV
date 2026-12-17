@@ -36,8 +36,6 @@ int lightBlUs = 1100;
 bool first_count = true;
 float start_millis, seconds_counter, current_millis;
 bool auto_active = false;
-unsigned long auto_start_time = 0;
-const unsigned long AUTO_TIMEOUT = 120000;
 
 // ── MS5837 sensor ──────────────────────────────────────────────
 MS5837 sensor;
@@ -253,17 +251,12 @@ void loop() {
   // ── Autonomy ─────────────────────────────────────────────
   else if (CH5 == 2000) {
     if (!auto_active) {
-    // ✅ First entry into Auto mode — stop all thrusters ONCE
+    // First entry into Auto mode — stop all thrusters ONCE
     auto_active = true;
-    auto_start_time = millis();
-    stopAllThrusters();   // <-- moved here
+    stopAllThrusters();
     delay(500);           // brief pause so ESCs register neutral
     }
-    if (millis() - auto_start_time <= AUTO_TIMEOUT) {
-      Auto();  // thruster CSV and/or L,<fl>,<bl> light commands
-    } else {
-      stopAllThrusters();
-    }
+    Auto();  // keep reading Jetson thruster commands for the whole AUTO session
   }
   // ── Manual RF ─────────────────────────────────────────────
   else if (CH5 == 1000) {

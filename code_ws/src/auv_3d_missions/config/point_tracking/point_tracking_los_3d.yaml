@@ -24,3 +24,5 @@ point_tracking_mission_3d_los:
     # Depth gate: same as 3D station keeping.
     depth_gate: 0.20
     depth_lost_gate: 0.45
+    # Hold the final waypoint this long after it is reached, then finish.
+    final_hold_s: 30.0

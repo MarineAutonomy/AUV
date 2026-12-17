@@ -14,11 +14,11 @@ nav_integrity_node:
 
     settle_s: 3.0              # pose-jump grace only AFTER filter_ready
     odom_timeout_s: 1.0        # no odom → nav_ok=false
-    max_pose_jump_m: 1.5
+    max_pose_jump_m: 2.5       # one-sample glitches around 2 m stay inside a normal dive
     max_linear_speed_mps: 2.5
     max_angular_speed_rps: 2.0
     max_roll_deg: 50.0
     max_pitch_deg: 50.0
-    latch_fault: true          # stay false until node restart
+    latch_fault: true          # hard odom faults stay false until node restart
     require_filter_ready: true # fail-closed until KF stages complete
-    fault_on_ready_drop: true  # prolonged DVL unlock etc. latches fault
+    fault_on_ready_drop: true  # ready drop holds nav_ok false; recovery can return true

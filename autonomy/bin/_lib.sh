@@ -340,17 +340,115 @@ start_nav_and_perception_sensors_parallel() {
   done
 }
 
-ensure_compose_up() {
-  [[ "${ENSURE_COMPOSE}" == "1" || "${ENSURE_COMPOSE}" == "true" ]] || return 0
+reset_dvl_after_sensors() {
+  local ids_csv="$1"
+  local sid
+  local resp
+  while IFS= read -r sid; do
+    [[ "${sid}" == "dvl" ]] || continue
+    log "Resetting DVL dead reckoning"
+    resp="$(agent_post "/dvl/reset" "{}")" || die "DVL reset request failed"
+    json_true "${resp}" "ok" || die "DVL reset was not confirmed: ${resp}"
+    log "DVL dead reckoning reset confirmed"
+    return 0
+  done < <(_parse_id_csv "${ids_csv}")
+  log "DVL is not in the navigation sensor list — skip DVL reset"
+}
+
+container_name_for_service() {
+  case "$1" in
+    sookshma) echo "auv" ;;
+    rosbridge) echo "auv_rosbridge" ;;
+    web_video_server) echo "auv_web_video_server" ;;
+    vehicle_agent) echo "auv_vehicle_agent" ;;
+    foxglove_bridge) echo "auv_foxglove_bridge" ;;
+    sim_bridge) echo "auv_sim_bridge" ;;
+    *) echo "$1" ;;
+  esac
+}
+
+container_running() {
+  local name="$1"
+  local state
+  state="$(docker inspect -f '{{.State.Running}}' "${name}" 2>/dev/null || echo false)"
+  [[ "${state}" == "true" ]]
+}
+
+# Start only the configured always-on compose services. Does not start foxglove or sim_bridge
+# unless those service names are added to services.containers.services.
+start_always_on_containers() {
+  local timeout_s="${1:-180}"
   local compose="${REPO_ROOT}/${COMPOSE_FILE}"
-  if [[ ! -f "${compose}" ]]; then
-    log "Compose file not found (${compose}); skip ensure_compose"
+  local services_csv="${SVC_CONTAINERS_SERVICES:-sookshma,rosbridge,web_video_server,vehicle_agent}"
+  local svc cname pending
+  local -a services=()
+
+  [[ -f "${compose}" ]] || die "Compose file not found (${compose})"
+  command -v docker >/dev/null 2>&1 || die "docker is not available"
+
+  local IFS=','
+  # shellcheck disable=SC2086
+  set -- ${services_csv}
+  for svc in "$@"; do
+    svc="$(echo "${svc}" | tr -d '[:space:]')"
+    [[ -n "${svc}" ]] || continue
+    services+=("${svc}")
+  done
+  [[ "${#services[@]}" -gt 0 ]] || die "containers: empty service list"
+
+  local already=1
+  for svc in "${services[@]}"; do
+    cname="$(container_name_for_service "${svc}")"
+    if ! container_running "${cname}"; then
+      already=0
+      break
+    fi
+  done
+  if [[ "${already}" == "1" ]] && curl -fsS --max-time 3 "${AGENT_URL}/health" >/dev/null 2>&1; then
+    log "Always-on containers already running and agent healthy"
     return 0
   fi
+
+  local workdir="${REPO_ROOT}/${COMPOSE_WORKDIR:-.devcontainer}"
+  local compose_file="${REPO_ROOT}/${COMPOSE_FILE}"
+  local -a compose_args=(-p "${COMPOSE_PROJECT:-auv}" -f "${compose_file}")
+  if [[ -n "${COMPOSE_OVERRIDE:-}" && -f "${REPO_ROOT}/${COMPOSE_OVERRIDE}" ]]; then
+    compose_args+=(-f "${REPO_ROOT}/${COMPOSE_OVERRIDE}")
+  fi
+  [[ -d "${workdir}" ]] || die "Compose workdir not found (${workdir})"
+
+  log "Starting compose project ${COMPOSE_PROJECT:-auv}: ${services[*]}"
+  (cd "${workdir}" && docker compose "${compose_args[@]}" up -d --no-recreate "${services[@]}") \
+    || die "docker compose up failed"
+
+  local deadline=$((SECONDS + timeout_s))
+  while (( SECONDS < deadline )); do
+    pending=()
+    for svc in "${services[@]}"; do
+      cname="$(container_name_for_service "${svc}")"
+      if ! container_running "${cname}"; then
+        pending+=("${cname}")
+      fi
+    done
+    if [[ "${#pending[@]}" -eq 0 ]] && curl -fsS --max-time 3 "${AGENT_URL}/health" >/dev/null 2>&1; then
+      log "Always-on containers running and agent healthy"
+      return 0
+    fi
+    if [[ "${#pending[@]}" -eq 0 ]]; then
+      log "Waiting containers: running, agent not healthy yet"
+    else
+      log "Waiting containers: ${pending[*]}"
+    fi
+    sleep 2
+  done
+  die "Timed out waiting for always-on containers after ${timeout_s}s"
+}
+
+ensure_compose_up() {
+  [[ "${ENSURE_COMPOSE}" == "1" || "${ENSURE_COMPOSE}" == "true" ]] || return 0
   if curl -fsS --max-time 3 "${AGENT_URL}/health" >/dev/null 2>&1; then
     return 0
   fi
-  log "Agent down — starting compose: ${compose}"
-  (cd "${REPO_ROOT}" && docker compose -f "${COMPOSE_FILE}" up -d) \
-    || die "docker compose up failed"
+  log "Agent down — starting always-on containers"
+  start_always_on_containers "${SVC_CONTAINERS_TIMEOUT_S:-180}"
 }

@@ -42,8 +42,6 @@ Servo thrusterpsfr, thrusterpsms1, thrusterpsms2, thrusterpsaf;
 bool first_count = true;
 float start_millis, seconds_counter, current_millis;
 bool auto_active = false;
-unsigned long auto_start_time = 0;
-const unsigned long AUTO_TIMEOUT = 120000;
 
 // Last published mode string ("AUTO" / "MANUAL" / "KILL") — edge-triggered TX.
 const char* lastModePublished = "";
@@ -222,16 +220,11 @@ void loop() {
   else if (CH5 == 2000) {
     if (!auto_active) {
       auto_active = true;
-      auto_start_time = millis();
       stopAllThrusters();
       delay(500);
       publishMode("AUTO");
     }
-    if (millis() - auto_start_time <= AUTO_TIMEOUT) {
-      Auto();  // thruster CSV only
-    } else {
-      stopAllThrusters();
-    }
+    Auto();  // keep reading Jetson thruster commands for the whole AUTO session
   }
   // ── Manual RF ─────────────────────────────────────────────
   else if (CH5 == 1000) {

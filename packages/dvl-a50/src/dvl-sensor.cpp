@@ -37,7 +37,9 @@ DVL_A50::DVL_A50() : Node("dvl_a50_node")
     if (tcpSocket->Create() < 0)
         RCLCPP_ERROR(get_logger(), "Error creating socket");
 
-    tcpSocket->SetRcvTimeout(400);
+    // Short timeout so the receive timer returns to the executor.
+    // A 400 ms block starves the command subscription on this node.
+    tcpSocket->SetRcvTimeout(5);
 
     std::string error;
     int error_code = 0;
@@ -77,30 +79,23 @@ DVL_A50::~DVL_A50() {
 void DVL_A50::handle_receive() {
     if (fault != 0) return;
 
+    char tempBuffer[1];
+    // Drain only bytes that are already waiting. Partial lines stay in
+    // rx_buffer_ so a split TCP read is not thrown away.
     while (true) {
-        char tempBuffer[1];
-        std::string str = "";
-        int chars_read = 0;
-        const int max_chars = 3000;
-        bool found_newline = false;
+        int r = tcpSocket->Receive(tempBuffer);
+        if (r <= 0) return;
 
-        while (chars_read < max_chars) {
-            int r = tcpSocket->Receive(tempBuffer);
-
-            if (r > 0) {
-                if (tempBuffer[0] == '\n') {
-                    found_newline = true;
-                    break;
-                }
-                str += tempBuffer[0];
-                chars_read++;
-            } else {
-                return; // socket empty
-            }
+        if (tempBuffer[0] == '\r') continue;
+        if (tempBuffer[0] != '\n') {
+            rx_buffer_ += tempBuffer[0];
+            if (rx_buffer_.size() > 8000) rx_buffer_.clear();
+            continue;
         }
 
-        if (!found_newline || str.empty() || str[0] != '{')
-            continue;
+        std::string str = rx_buffer_;
+        rx_buffer_.clear();
+        if (str.empty() || str[0] != '{') continue;
 
         try {
             json_data = json::parse(str);
@@ -115,9 +110,7 @@ void DVL_A50::handle_receive() {
                 else
                     publish_command_response();
             }
-
         } catch (...) {
-        
         }
     }
 }
@@ -229,6 +222,7 @@ void DVL_A50::set_json_parameter(const std::string name, const std::string value
     msg["parameters"][name] = value;
 
     std::string s = msg.dump();
+    s.push_back('\n');
     tcpSocket->Send((char*)s.c_str());
 }
 
@@ -243,6 +237,7 @@ void DVL_A50::command_subscriber(
         command["parameters"][msg->parameter_name] = msg->parameter_value;
 
     std::string s = command.dump();
+    s.push_back('\n');
     tcpSocket->Send((char*)s.c_str());
 }
 

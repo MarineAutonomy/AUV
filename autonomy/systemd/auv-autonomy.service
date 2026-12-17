@@ -1,5 +1,5 @@
 [Unit]
-Description=AUV autonomy boot (udev → sensors → nav → integrity → safety → control3d)
+Description=AUV autonomy boot (containers → udev → sensors → dvl reset → nav → integrity → safety → control3d → mission)
 Documentation=file:///home/aatmaj/AUV/autonomy/README.md
 After=network-online.target docker.service
 Wants=network-online.target docker.service

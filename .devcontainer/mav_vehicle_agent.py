@@ -341,10 +341,9 @@ def start_sensor(sensor_id: str, params: Optional[dict] = None) -> None:
         # status briefly showed red / Activate All raced with On).
         if sensor_id == "dvl":
             # Still reset DR on On so in-water start gets a fresh power-on frame.
-            try:
-                dvl_command("reset")
-            except Exception:
-                pass
+            result = dvl_command("reset")
+            if not result.get("ok"):
+                raise RuntimeError(result.get("stderr") or "dvl reset failed")
         return
     if not sensor_device_ready(sensor_id):
         if sensor_id == "sidescan":
@@ -408,12 +407,11 @@ def _dvl_reset_after_start() -> None:
         if running("dvl"):
             break
         time.sleep(0.2)
-    # TCP/JSON + subscriber settle before pub --once
+    # TCP/JSON + subscriber settle before the reset command.
     time.sleep(1.5)
-    try:
-        dvl_command("reset")
-    except Exception:
-        pass
+    result = dvl_command("reset")
+    if not result.get("ok"):
+        raise RuntimeError(result.get("stderr") or "dvl reset failed")
 
 
 def _stop_match(sensor_id: str, ln: str) -> bool:
@@ -467,22 +465,134 @@ def _dvl_payload(command: str, parameter_name: str = "", parameter_value: str = 
 
 def dvl_command(kind: str) -> dict:
     if kind == "calibrate":
-        payload = _dvl_payload("calibrate_gyro")
+        command = "calibrate_gyro"
+        timeout_s = 10.0
+        expect_zero = False
     elif kind == "reset":
-        payload = _dvl_payload("reset_dead_reckoning")
+        command = "reset_dead_reckoning"
+        timeout_s = 6.0
+        expect_zero = True
     else:
         return {"ok": False, "code": 1, "stdout": "", "stderr": f"unknown dvl command: {kind}"}
-    # Escape " for embedding in the ros2 CLI string.
-    escaped = payload.replace('"', '\\"')
-    code, out, err = run_ros_cmd(
-        f'ros2 topic pub --once /dvl/config/command dvl_msgs/msg/ConfigCommand "{escaped}"',
-        timeout_s=20.0,
-    )
+
+    script = r'''
+import json, math, sys, time
+import rclpy
+from rclpy.qos import qos_profile_sensor_data
+from dvl_msgs.msg import CommandResponse, ConfigCommand, DVLDR
+
+command = sys.argv[1]
+timeout_s = float(sys.argv[2])
+expect_zero = sys.argv[3] == "1"
+rclpy.init()
+node = rclpy.create_node("mav_dvl_command")
+state = {"resp": None, "pos": None}
+
+def on_resp(msg):
+    if state["resp"] is None and str(msg.response_to) == command:
+        state["resp"] = msg
+
+def on_pos(msg):
+    state["pos"] = msg
+
+node.create_subscription(CommandResponse, "/dvl/command/response", on_resp, qos_profile_sensor_data)
+node.create_subscription(DVLDR, "/dvl/position", on_pos, qos_profile_sensor_data)
+pub = node.create_publisher(ConfigCommand, "/dvl/config/command", qos_profile_sensor_data)
+
+match_deadline = time.time() + 2.5
+while time.time() < match_deadline and pub.get_subscription_count() < 1:
+    rclpy.spin_once(node, timeout_sec=0.05)
+if pub.get_subscription_count() < 1:
+    print(json.dumps({"ok": False, "error": "DVL driver is not subscribed to /dvl/config/command"}))
+    raise SystemExit(1)
+
+msg = ConfigCommand()
+msg.command = command
+msg.parameter_name = ""
+msg.parameter_value = ""
+pub.publish(msg)
+sent_at = time.time()
+resent = False
+end = sent_at + timeout_s
+while time.time() < end and state["resp"] is None:
+    rclpy.spin_once(node, timeout_sec=0.05)
+    if not resent and time.time() - sent_at > 1.0:
+        pub.publish(msg)
+        resent = True
+
+if state["resp"] is None:
+    print(json.dumps({"ok": False, "error": "no /dvl/command/response for " + command}))
+    raise SystemExit(1)
+
+resp = state["resp"]
+result = {
+    "ok": bool(resp.success),
+    "response_to": str(resp.response_to),
+    "success": bool(resp.success),
+}
+if not resp.success:
+    result["error"] = "DVL rejected " + command
+    print(json.dumps(result))
+    raise SystemExit(1)
+
+if expect_zero:
+    # Ignore the sample already in hand. Only a report published after the
+    # reset response shows that dead reckoning actually restarted.
+    state["pos"] = None
+    best = None
+    zero_deadline = time.time() + 1.5
+    while time.time() < zero_deadline:
+        rclpy.spin_once(node, timeout_sec=0.05)
+        if state["pos"] is None:
+            continue
+        p = state["pos"].position
+        sample = (float(p.x), float(p.y), float(p.z))
+        if best is None or (abs(sample[0]) + abs(sample[1]) + abs(sample[2])) < (abs(best[0]) + abs(best[1]) + abs(best[2])):
+            best = sample
+        if abs(sample[0]) < 0.30 and abs(sample[1]) < 0.30 and abs(sample[2]) < 0.30:
+            best = sample
+            break
+    result["position"] = None if best is None else {"x": best[0], "y": best[1], "z": best[2]}
+    if best is None or abs(best[0]) >= 0.30 or abs(best[1]) >= 0.30 or abs(best[2]) >= 0.30:
+        result["ok"] = False
+        result["error"] = "DVL position did not return near zero after reset"
+        print(json.dumps(result))
+        raise SystemExit(1)
+
+print(json.dumps(result))
+'''
+    try:
+        proc = subprocess.run(
+            ["python3", "-c", script, command, str(timeout_s), "1" if expect_zero else "0"],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s + 6.0,
+            env=os.environ.copy(),
+        )
+    except subprocess.TimeoutExpired:
+        return {
+            "ok": False,
+            "code": 1,
+            "stdout": "",
+            "stderr": f"DVL {command} timed out",
+            "via": "vehicle-agent",
+        }
+    out = (proc.stdout or "").strip()
+    err = (proc.stderr or "").strip()
+    parsed = {}
+    if out:
+        try:
+            parsed = json.loads(out.splitlines()[-1])
+        except Exception:
+            parsed = {}
+    ok = proc.returncode == 0 and bool(parsed.get("ok"))
+    detail = parsed.get("error") or err or out or f"DVL {command} failed"
     return {
-        "ok": code == 0,
-        "code": code,
+        "ok": ok,
+        "code": 0 if ok else 1,
         "stdout": out,
-        "stderr": err,
+        "stderr": "" if ok else detail,
+        "response": parsed,
         "via": "vehicle-agent",
     }
 
