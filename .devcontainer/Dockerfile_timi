@@ -140,6 +140,7 @@ RUN arduino-cli config init \
  && arduino-cli core update-index \
  && arduino-cli core install arduino:mbed_portenta \
  && arduino-cli core install arduino:renesas_uno \
+ && arduino-cli core install arduino:avr \
  && arduino-cli lib install Servo \
  && arduino-cli cache clean
 
@@ -152,6 +153,10 @@ RUN printf "board_manager:\n  additional_urls: []\n\nlibrary:\n  enable_unsafe_i
 COPY --chown=${USERNAME}:${USERNAME} FlySkyIBus_modified_portenta.zip /tmp/FlySkyIBus.zip
 RUN arduino-cli --config-file /home/${USERNAME}/.arduino15/arduino-cli.yaml lib install --zip-path /tmp/FlySkyIBus.zip \
  && rm /tmp/FlySkyIBus.zip
+
+COPY --chown=${USERNAME}:${USERNAME} FlySkyIBus_modified_avr.zip /tmp/FlySkyIBus_avr.zip
+RUN arduino-cli --config-file /home/${USERNAME}/.arduino15/arduino-cli.yaml lib install --zip-path /tmp/FlySkyIBus_avr.zip \
+ && rm /tmp/FlySkyIBus_avr.zip
 
 COPY --chown=${USERNAME}:${USERNAME} BlueRobotics_MS5837.zip /tmp/BlueRobotics_MS5837.zip
 RUN arduino-cli --config-file /home/${USERNAME}/.arduino15/arduino-cli.yaml lib install --zip-path /tmp/BlueRobotics_MS5837.zip \

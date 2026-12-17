@@ -19,7 +19,7 @@ type TargetLike = { ssh: ConnectConfig };
 
 /** Fail fast — a hung agent must not delay On/Off by many seconds before SSH fallback. */
 const HEALTH_TIMEOUT_MS = 400;
-const STATUS_TIMEOUT_MS = 600;
+const STATUS_TIMEOUT_MS = 2_500;
 const START_STOP_TIMEOUT_MS = 800;
 const DEVICES_TIMEOUT_MS = 2_500;
 const UDEV_APPLY_TIMEOUT_MS = 10_000;
@@ -102,7 +102,8 @@ export async function vehicleAgentAllStatus(
   if (!(await vehicleAgentHealthy(t))) return null;
   const r = await agentFetch(t, "/sensors/status", undefined, STATUS_TIMEOUT_MS);
   if (!r.ok || !r.json?.status || typeof r.json.status !== "object") {
-    markAgentDown(t);
+    // A slow status poll is not a dead agent. Marking it down made the Symlink tab
+    // skip the agent and clear the map for the next few seconds.
     return null;
   }
   markAgentUp(t);
@@ -124,7 +125,6 @@ export async function vehicleAgentOneStatus(
     STATUS_TIMEOUT_MS
   );
   if (!r.ok || typeof r.json?.running !== "boolean") {
-    markAgentDown(t);
     return null;
   }
   markAgentUp(t);

@@ -2073,9 +2073,8 @@ export default function App() {
       if (currentTargetId) udevMapByTargetIdRef.current[currentTargetId] = list;
       return list;
     } catch {
-      setUdevMap([]);
-      if (currentTargetId) udevMapByTargetIdRef.current[currentTargetId] = [];
-      return [];
+      // Keep the last good map. A failed poll used to blank the Symlink tab.
+      return currentTargetId ? udevMapByTargetIdRef.current[currentTargetId] ?? [] : [];
     }
   }
 

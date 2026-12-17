@@ -301,8 +301,15 @@ def _line_matches_sensor(sensor_id: str, ln: str) -> bool:
     return re.search(pat, ln) is not None
 
 
-def running(sensor_id: str) -> bool:
-    return any(_line_matches_sensor(sensor_id, ln) for ln in _user_cmdlines())
+def running(sensor_id: str, cmdlines: Optional[List[str]] = None) -> bool:
+    lines = _user_cmdlines() if cmdlines is None else cmdlines
+    return any(_line_matches_sensor(sensor_id, ln) for ln in lines)
+
+
+def sensor_status_map() -> Dict[str, bool]:
+    """One process scan for the whole Sensors tab. Per-sensor scans made this poll miss the GUI timeout."""
+    cmdlines = _user_cmdlines()
+    return {sid: running(sid, cmdlines) for sid in SENSOR_IDS}
 
 
 def sbg_mag_running() -> bool:
@@ -1046,7 +1053,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "service": "mav_vehicle_agent"})
             return
         if path == "/sensors/status":
-            self._json(200, {"status": {sid: running(sid) for sid in SENSOR_IDS}})
+            self._json(200, {"status": sensor_status_map()})
             return
         m = re.match(r"^/sensors/status/([a-z0-9_]+)$", path)
         if m:

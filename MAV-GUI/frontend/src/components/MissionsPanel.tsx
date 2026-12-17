@@ -143,35 +143,35 @@ function writeLocalMissionNames(names: string[]) {
 }
 
 const DEFAULT_POINTS_2D: XY[] = [
-  { x: "0.0", y: "0.0" },
-  { x: "1.0", y: "0.0" },
-  { x: "1.0", y: "1.0" },
-  { x: "0.0", y: "1.0" },
+    { x: "0.0", y: "0.0" },
+    { x: "1.0", y: "0.0" },
+    { x: "1.0", y: "1.0" },
+    { x: "0.0", y: "1.0" },
 ];
 const DEFAULT_POINTS_3D: XYZ[] = [
-  { x: "0.0", y: "0.0", z: "0.0" },
-  { x: "1.0", y: "0.0", z: "0.2" },
-  { x: "1.0", y: "1.0", z: "0.2" },
-  { x: "0.0", y: "1.0", z: "0.0" },
+    { x: "0.0", y: "0.0", z: "0.0" },
+    { x: "1.0", y: "0.0", z: "0.2" },
+    { x: "1.0", y: "1.0", z: "0.2" },
+    { x: "0.0", y: "1.0", z: "0.0" },
 ].map(toWaypoint3d);
 const DEFAULT_STATION = {
-  x: "0.0",
-  y: "0.0",
-  z: "1.0",
-  roll: "0.0",
-  pitch: "0.0",
-  yaw: "0.0",
+    x: "0.0",
+    y: "0.0",
+    z: "1.0",
+    roll: "0.0",
+    pitch: "0.0",
+    yaw: "0.0",
   speed: "0.15",
 };
 const DEFAULT_DWELL = {
-  x: "0.0",
-  y: "0.0",
-  z: "1.0",
-  pitch: "0.0",
-  yaw: "0.0",
+    x: "0.0",
+    y: "0.0",
+    z: "1.0",
+    pitch: "0.0",
+    yaw: "0.0",
   speed: "0.15",
-  initialHoldS: "10",
-  cycles: "1",
+    initialHoldS: "10",
+    cycles: "1",
 };
 
 const DEFAULT_CIRCLE = {
@@ -593,7 +593,7 @@ export function MissionsPanel({
     ...LOS_PARAM_FIELDS,
     ...((is3d ? guidance3d : guidance2d) === "ilos" ? ILOS_EXTRA_FIELDS : []),
     ...(is3d ? DEPTH_GATE_FIELDS : []),
-  ];
+        ];
 
   const parsedHoverDepth = useMemo(() => {
     const d = Number(hoverDepth);
@@ -672,13 +672,13 @@ export function MissionsPanel({
               ? `/api/missions3d/circle/status`
             : !is3d && missionTab === 1
               ? `/api/missions/station-keeping/status`
-              : is3d
-                ? guidance3d === "ilos"
-                  ? `/api/missions3d/point-tracking/status`
-                  : `/api/missions3d/point-tracking-los/status`
-                : guidance2d === "ilos"
-                  ? `/api/missions/point-tracking/status`
-                  : `/api/missions/point-tracking-los/status`;
+            : is3d
+              ? guidance3d === "ilos"
+                ? `/api/missions3d/point-tracking/status`
+                : `/api/missions3d/point-tracking-los/status`
+              : guidance2d === "ilos"
+                ? `/api/missions/point-tracking/status`
+                : `/api/missions/point-tracking-los/status`;
 
     // Keep status resilient: one failing endpoint should not reset others to INACTIVE.
     const [missionRes] = await Promise.allSettled([apiFetch(missionStatusPath)]);
@@ -1519,28 +1519,28 @@ export function MissionsPanel({
           <Box sx={{ display: "grid", gap: 1.25 }}>
             <Box sx={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(120px, 1fr))", gap: 1 }}>
               {(["u", "v", "yaw"] as const).map((axis) => (
-                <Box key={axis} sx={{ display: "grid", gap: 1 }}>
-                  <TextField
-                    size="small"
+            <Box key={axis} sx={{ display: "grid", gap: 1 }}>
+              <TextField
+                size="small"
                     label={pidFieldLabel(`kp_${axis}`)}
                     value={pid2d[`kp_${axis}` as keyof typeof pid2d]}
                     onChange={(e) => setPid2d((p) => ({ ...p, [`kp_${axis}`]: e.target.value }))}
-                  />
-                  <TextField
-                    size="small"
+              />
+              <TextField
+                size="small"
                     label={pidFieldLabel(`ki_${axis}`)}
                     value={pid2d[`ki_${axis}` as keyof typeof pid2d]}
                     onChange={(e) => setPid2d((p) => ({ ...p, [`ki_${axis}`]: e.target.value }))}
-                  />
-                  <TextField
-                    size="small"
+              />
+              <TextField
+                size="small"
                     label={pidFieldLabel(`kd_${axis}`)}
                     value={pid2d[`kd_${axis}` as keyof typeof pid2d]}
                     onChange={(e) => setPid2d((p) => ({ ...p, [`kd_${axis}`]: e.target.value }))}
-                  />
-                </Box>
-              ))}
+              />
             </Box>
+          ))}
+        </Box>
             <Box sx={{ display: "grid", gridTemplateColumns: "repeat(5, minmax(110px, 1fr))", gap: 1 }}>
               <TextField
                 size="small"
@@ -1871,7 +1871,7 @@ export function MissionsPanel({
                   />
                 )}
               </Box>
-            </Box>
+              </Box>
             </Box>
 
             <Box
@@ -1987,17 +1987,17 @@ export function MissionsPanel({
                           ["yaw", "yaw (°)"],
                         ] as const
                       ).map(([key, label]) => (
-                        <TextField
+                      <TextField
                           key={key}
-                          size="small"
+                        size="small"
                           label={label}
                           value={(p as XYZ)[key]}
-                          onChange={(e) => {
-                            const next = [...points3d];
+                        onChange={(e) => {
+                          const next = [...points3d];
                             next[i] = { ...next[i], [key]: e.target.value };
-                            setPoints3d(next);
-                          }}
-                        />
+                          setPoints3d(next);
+                        }}
+                      />
                       ))}
                   </Box>
                 ))}
@@ -2068,8 +2068,8 @@ export function MissionsPanel({
           </MissionInfoBox>
           <Box sx={{ display: "flex", gap: 1.5, flexWrap: "wrap", alignItems: "flex-start" }}>
             <MissionInputCard title="Target depth">
-              <TextField
-                size="small"
+            <TextField
+              size="small"
                 label="Hover depth (m)"
                 value={hoverDepth}
                 onChange={(e) => setHoverDepth(e.target.value)}
@@ -2077,8 +2077,8 @@ export function MissionsPanel({
               />
             </MissionInputCard>
             <MissionInputCard title="Mission speed">
-              <TextField
-                size="small"
+            <TextField
+              size="small"
                 label="Dive speed (m/s)"
                 value={diveSpeed}
                 onChange={(e) => setDiveSpeed(e.target.value)}
@@ -2109,7 +2109,7 @@ export function MissionsPanel({
                 Mission
               </Typography>
               <Chip
-                size="small"
+              size="small"
                 label={
                   missionStatusView === "checking"
                     ? "CHECKING"
@@ -2126,8 +2126,8 @@ export function MissionsPanel({
                       ? "success"
                       : "default"
                 }
-              />
-            </Box>
+            />
+          </Box>
           </Box>
           {parsedHoverDepth == null && (
             <Typography variant="caption" color="warning.main">
@@ -2146,8 +2146,8 @@ export function MissionsPanel({
           <Box sx={{ display: "flex", gap: 1.5, flexWrap: "wrap", alignItems: "flex-start" }}>
             <MissionInputCard title="Target pose">
               <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
-                <TextField
-                  size="small"
+            <TextField
+              size="small"
                   label="N (m)"
                   value={stationPoint.x}
                   onChange={(e) => setStationPoint((p) => ({ ...p, x: e.target.value }))}
@@ -2239,50 +2239,50 @@ export function MissionsPanel({
           <Box sx={{ display: "flex", gap: 1.5, flexWrap: "wrap", alignItems: "flex-start" }}>
             <MissionInputCard title="Target pose">
               <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
-                <TextField
-                  size="small"
+            <TextField
+              size="small"
                   label="N (m)"
-                  value={stationPoint.x}
-                  onChange={(e) => setStationPoint((p) => ({ ...p, x: e.target.value }))}
-                  sx={{ width: 100 }}
-                />
-                <TextField
-                  size="small"
+              value={stationPoint.x}
+              onChange={(e) => setStationPoint((p) => ({ ...p, x: e.target.value }))}
+              sx={{ width: 100 }}
+            />
+            <TextField
+              size="small"
                   label="E (m)"
-                  value={stationPoint.y}
-                  onChange={(e) => setStationPoint((p) => ({ ...p, y: e.target.value }))}
-                  sx={{ width: 100 }}
-                />
-                <TextField
-                  size="small"
+              value={stationPoint.y}
+              onChange={(e) => setStationPoint((p) => ({ ...p, y: e.target.value }))}
+              sx={{ width: 100 }}
+            />
+            <TextField
+              size="small"
                   label="D (m)"
-                  value={stationPoint.z}
-                  onChange={(e) => setStationPoint((p) => ({ ...p, z: e.target.value }))}
-                  sx={{ width: 100 }}
-                />
+              value={stationPoint.z}
+              onChange={(e) => setStationPoint((p) => ({ ...p, z: e.target.value }))}
+              sx={{ width: 100 }}
+            />
               </Box>
               <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
-                <TextField
-                  size="small"
+            <TextField
+              size="small"
                   label="roll (deg)"
-                  value={stationPoint.roll}
-                  onChange={(e) => setStationPoint((p) => ({ ...p, roll: e.target.value }))}
-                  sx={{ width: 100 }}
-                />
-                <TextField
-                  size="small"
+              value={stationPoint.roll}
+              onChange={(e) => setStationPoint((p) => ({ ...p, roll: e.target.value }))}
+              sx={{ width: 100 }}
+            />
+            <TextField
+              size="small"
                   label="pitch (deg)"
-                  value={stationPoint.pitch}
-                  onChange={(e) => setStationPoint((p) => ({ ...p, pitch: e.target.value }))}
-                  sx={{ width: 100 }}
-                />
-                <TextField
-                  size="small"
+              value={stationPoint.pitch}
+              onChange={(e) => setStationPoint((p) => ({ ...p, pitch: e.target.value }))}
+              sx={{ width: 100 }}
+            />
+            <TextField
+              size="small"
                   label="yaw (deg)"
-                  value={stationPoint.yaw}
-                  onChange={(e) => setStationPoint((p) => ({ ...p, yaw: e.target.value }))}
-                  sx={{ width: 100 }}
-                />
+              value={stationPoint.yaw}
+              onChange={(e) => setStationPoint((p) => ({ ...p, yaw: e.target.value }))}
+              sx={{ width: 100 }}
+            />
               </Box>
             </MissionInputCard>
             <MissionInputCard title="Mission speed">
@@ -2356,57 +2356,57 @@ export function MissionsPanel({
           <Box sx={{ display: "flex", gap: 1.5, flexWrap: "wrap", alignItems: "flex-start" }}>
             <MissionInputCard title="Target pose & dwell">
               <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
-                <TextField
-                  size="small"
+            <TextField
+              size="small"
                   label="N (m)"
-                  value={dwellPoint.x}
-                  onChange={(e) => setDwellPoint((p) => ({ ...p, x: e.target.value }))}
-                  sx={{ width: 100 }}
-                />
-                <TextField
-                  size="small"
+              value={dwellPoint.x}
+              onChange={(e) => setDwellPoint((p) => ({ ...p, x: e.target.value }))}
+              sx={{ width: 100 }}
+            />
+            <TextField
+              size="small"
                   label="E (m)"
-                  value={dwellPoint.y}
-                  onChange={(e) => setDwellPoint((p) => ({ ...p, y: e.target.value }))}
-                  sx={{ width: 100 }}
-                />
-                <TextField
-                  size="small"
+              value={dwellPoint.y}
+              onChange={(e) => setDwellPoint((p) => ({ ...p, y: e.target.value }))}
+              sx={{ width: 100 }}
+            />
+            <TextField
+              size="small"
                   label="D (m)"
-                  value={dwellPoint.z}
-                  onChange={(e) => setDwellPoint((p) => ({ ...p, z: e.target.value }))}
-                  sx={{ width: 100 }}
-                />
-                <TextField
-                  size="small"
+              value={dwellPoint.z}
+              onChange={(e) => setDwellPoint((p) => ({ ...p, z: e.target.value }))}
+              sx={{ width: 100 }}
+            />
+            <TextField
+              size="small"
                   label="pitch (deg)"
-                  value={dwellPoint.pitch}
-                  onChange={(e) => setDwellPoint((p) => ({ ...p, pitch: e.target.value }))}
-                  sx={{ width: 100 }}
-                />
-                <TextField
-                  size="small"
+              value={dwellPoint.pitch}
+              onChange={(e) => setDwellPoint((p) => ({ ...p, pitch: e.target.value }))}
+              sx={{ width: 100 }}
+            />
+            <TextField
+              size="small"
                   label="yaw (deg)"
-                  value={dwellPoint.yaw}
-                  onChange={(e) => setDwellPoint((p) => ({ ...p, yaw: e.target.value }))}
-                  sx={{ width: 100 }}
-                />
+              value={dwellPoint.yaw}
+              onChange={(e) => setDwellPoint((p) => ({ ...p, yaw: e.target.value }))}
+              sx={{ width: 100 }}
+            />
               </Box>
               <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
-                <TextField
-                  size="small"
-                  label="Initial hold (s)"
-                  value={dwellPoint.initialHoldS}
-                  onChange={(e) => setDwellPoint((p) => ({ ...p, initialHoldS: e.target.value }))}
-                  sx={{ width: 130 }}
-                />
-                <TextField
-                  size="small"
-                  label="Cycles"
-                  value={dwellPoint.cycles}
-                  onChange={(e) => setDwellPoint((p) => ({ ...p, cycles: e.target.value }))}
-                  sx={{ width: 100 }}
-                />
+            <TextField
+              size="small"
+              label="Initial hold (s)"
+              value={dwellPoint.initialHoldS}
+              onChange={(e) => setDwellPoint((p) => ({ ...p, initialHoldS: e.target.value }))}
+              sx={{ width: 130 }}
+            />
+            <TextField
+              size="small"
+              label="Cycles"
+              value={dwellPoint.cycles}
+              onChange={(e) => setDwellPoint((p) => ({ ...p, cycles: e.target.value }))}
+              sx={{ width: 100 }}
+            />
               </Box>
             </MissionInputCard>
             <MissionInputCard title="Mission speed">
