@@ -44,6 +44,7 @@ import WifiIcon from "@mui/icons-material/Wifi";
 import LanIcon from "@mui/icons-material/Lan";
 import FiberManualRecordIcon from "@mui/icons-material/FiberManualRecord";
 import WarningAmberIcon from "@mui/icons-material/WarningAmber";
+import PowerSettingsNewIcon from "@mui/icons-material/PowerSettingsNew";
 import SbgMagCalibReport from "../components/SbgMagCalibReport";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { vscDarkPlus } from "react-syntax-highlighter/dist/esm/styles/prism";
@@ -68,6 +69,7 @@ import { MissionsPanel } from "../components/MissionsPanel";
 import { ThrusterTeleopPanel } from "../components/ThrusterTeleopPanel";
 import { GroundStationSetupOverlay } from "../components/GroundStationSetupOverlay";
 import { AppUpdateBanner } from "../components/AppUpdateBanner";
+import { VehicleExitDialog, type ExitVehicle } from "../components/VehicleExitDialog";
 import { Landing } from "./Landing";
 import type { VesselKey, VesselProfile } from "../components/VesselConnectCard";
 import {
@@ -99,8 +101,8 @@ const SENSOR_ROWS: { id: string; label: string }[] = [
   { id: "frontcam", label: "FRONTCAM" },
   { id: "bottomcam", label: "BOTTOMCAM" },
   { id: "modem", label: "MODEM" },
-  { id: "bar30_ps", label: "ARDUINO" },
-  { id: "uno_light", label: "UNO LIGHT" },
+  { id: "bar30_ps", label: "ARDUINO MEGA" },
+  { id: "uno_light", label: "ARDUINO UNO" },
   { id: "sidescan", label: "SS450" },
   { id: "frontscan", label: "FS450" },
 ];
@@ -473,6 +475,14 @@ export default function App() {
   const [activeVessel, setActiveVessel] = useState<VesselKey>("AUV");
   const [connectedVehicles, setConnectedVehicles] = useState<ConnectedVehicle[]>([]);
   const connectedVehiclesRef = useRef<ConnectedVehicle[]>([]);
+  const [exitDialogOpen, setExitDialogOpen] = useState(false);
+  const [exitChecking, setExitChecking] = useState(false);
+  const [exitVehicles, setExitVehicles] = useState<ExitVehicle[]>([]);
+  const exitBusyRef = useRef(false);
+  const [powerOffTargetId, setPowerOffTargetId] = useState<string | null>(null);
+  const [powerOffLabel, setPowerOffLabel] = useState<string>("");
+  const [powerOffBusyId, setPowerOffBusyId] = useState<string | null>(null);
+  const [powerOffErrorByTarget, setPowerOffErrorByTarget] = useState<Record<string, string>>({});
   const dropFailCountRef = useRef<Record<string, number>>({});
   const [vehicleNet, setVehicleNet] = useState<
     Record<string, { ok: boolean; sshTcpMs: number | null; rosbridgeTcpMs: number | null; updatedAtMs: number }>
@@ -750,6 +760,164 @@ export default function App() {
       return fetch(`${httpBase}${path}`, { ...init, headers });
     };
   }, [currentTargetId, httpBase]);
+
+  const allowDesktopClose = useCallback(() => {
+    window.mavGuiDesktop?.allowClose();
+  }, []);
+
+  const handleDesktopCloseRequest = useCallback(async () => {
+    window.mavGuiDesktop?.holdClose();
+    if (exitBusyRef.current) return;
+    exitBusyRef.current = true;
+    setExitChecking(true);
+    setExitDialogOpen(true);
+    try {
+      const r = await fetch(`${httpBase}/api/vehicles/close-check`);
+      const j = (await r.json().catch(() => null)) as
+        | null
+        | { poweredOn?: boolean; vehicles?: ExitVehicle[] };
+      const vehicles = Array.isArray(j?.vehicles) ? j!.vehicles!.filter((v) => v && v.targetId) : [];
+      if (!j?.poweredOn || vehicles.length === 0) {
+        setExitDialogOpen(false);
+        allowDesktopClose();
+        return;
+      }
+      setExitVehicles(vehicles);
+    } catch {
+      // If the check itself fails, still ask when the GUI thinks a vehicle is connected.
+      const fallback = connectedVehiclesRef.current
+        .filter((v) => v.targetId !== DEMO_TARGET_ID)
+        .map((v) => ({ targetId: v.targetId, label: v.label, host: v.profile.host }));
+      if (fallback.length === 0) {
+        setExitDialogOpen(false);
+        allowDesktopClose();
+        return;
+      }
+      setExitVehicles(fallback);
+    } finally {
+      setExitChecking(false);
+      exitBusyRef.current = false;
+    }
+  }, [allowDesktopClose, httpBase]);
+
+  useEffect(() => {
+    const desktop = window.mavGuiDesktop;
+    const onBrowserProbe = () => {
+      void handleDesktopCloseRequest();
+    };
+    window.addEventListener("mav-gui-close-request", onBrowserProbe);
+    const unsub = desktop
+      ? desktop.onCloseRequested(() => {
+          void handleDesktopCloseRequest();
+        })
+      : undefined;
+    return () => {
+      window.removeEventListener("mav-gui-close-request", onBrowserProbe);
+      unsub?.();
+    };
+  }, [handleDesktopCloseRequest]);
+
+  const exitGuiAnyway = useCallback(() => {
+    setExitDialogOpen(false);
+    allowDesktopClose();
+  }, [allowDesktopClose]);
+
+  const cancelExitDialog = useCallback(() => {
+    setExitDialogOpen(false);
+    setExitChecking(false);
+    setPage("landing");
+  }, []);
+
+  const powerOffVehicle = useCallback(
+    async (targetId: string) => {
+      if (!targetId || targetId === DEMO_TARGET_ID || powerOffBusyId) return;
+      setPowerOffBusyId(targetId);
+      setPowerOffErrorByTarget((prev) => ({ ...prev, [targetId]: "" }));
+      setPowerOffTargetId(null);
+      setPowerOffLabel("");
+      try {
+        const r = await fetch(`${httpBase}/api/vehicles/shutdown`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-target-id": targetId },
+          body: JSON.stringify({ targetIds: [targetId] }),
+        });
+        const j = (await r.json().catch(() => null)) as null | { ok?: boolean; stderr?: string };
+        if (!r.ok || !j?.ok) {
+          const err = j?.stderr || "Vehicle power-off failed.";
+          setPowerOffErrorByTarget((prev) => ({ ...prev, [targetId]: err }));
+          appendLog(`[power] shutdown failed (${targetId})\n${err}\n\n`);
+          return;
+        }
+        appendLog(`[power] stopped containers and sent sudo shutdown now (${targetId})\n\n`);
+        setDockerRunningByTarget((prev) => ({ ...prev, [targetId]: false }));
+        setDockerCompleteByTarget((prev) => ({ ...prev, [targetId]: false }));
+        removeConnectedVehicle(targetId);
+      } catch (e) {
+        const err = String(e);
+        setPowerOffErrorByTarget((prev) => ({ ...prev, [targetId]: err }));
+        appendLog(`[power] shutdown error: ${err}\n\n`);
+      } finally {
+        setPowerOffBusyId(null);
+      }
+    },
+    [httpBase, powerOffBusyId]
+  );
+
+  const vehicleExitDialog = (
+    <VehicleExitDialog
+      open={exitDialogOpen}
+      vehicles={exitVehicles}
+      checking={exitChecking}
+      onExitGui={exitGuiAnyway}
+      onCancel={cancelExitDialog}
+    />
+  );
+
+  const vehiclePowerOffDialog = (
+    <Dialog
+      open={powerOffTargetId != null}
+      onClose={() => {
+        if (!powerOffBusyId) {
+          setPowerOffTargetId(null);
+          setPowerOffLabel("");
+        }
+      }}
+      fullWidth
+      maxWidth="xs"
+    >
+      <DialogTitle sx={{ fontWeight: 800 }}>Power off vehicle?</DialogTitle>
+      <DialogContent>
+        <Typography variant="body2" sx={{ mb: 1 }}>
+          This stops the container, then runs <b>sudo shutdown now</b> on the vehicle.
+        </Typography>
+        <Typography variant="body2" sx={{ fontFamily: "monospace" }}>
+          {powerOffLabel || powerOffTargetId}
+        </Typography>
+      </DialogContent>
+      <DialogActions sx={{ px: 3, pb: 2 }}>
+        <Button
+          onClick={() => {
+            setPowerOffTargetId(null);
+            setPowerOffLabel("");
+          }}
+          disabled={!!powerOffBusyId}
+        >
+          Cancel
+        </Button>
+        <Button
+          variant="contained"
+          color="error"
+          startIcon={<PowerSettingsNewIcon />}
+          disabled={!powerOffTargetId || !!powerOffBusyId}
+          onClick={() => {
+            if (powerOffTargetId) void powerOffVehicle(powerOffTargetId);
+          }}
+        >
+          Power off
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -2884,6 +3052,7 @@ export default function App() {
       if (list.length === 0) return;
       await Promise.allSettled(
         list.map(async (v) => {
+          if (v.targetId === DEMO_TARGET_ID) return;
           try {
             const r = await fetch(`${httpBase}/api/status`, { headers: { "x-target-id": v.targetId } });
             const j = (await r.json().catch(() => null)) as
@@ -3703,6 +3872,46 @@ export default function App() {
                               }
                               sx={{ color: "rgba(0,0,0,0.92)" }}
                             />
+                            <Tooltip
+                              title={
+                                e.targetId === DEMO_TARGET_ID
+                                  ? "Power off is not available in demo"
+                                  : "Power off vehicle"
+                              }
+                            >
+                              <span>
+                                <IconButton
+                                  size="small"
+                                  aria-label="Power off vehicle"
+                                  disabled={
+                                    e.targetId === DEMO_TARGET_ID || !!busy || powerOffBusyId != null
+                                  }
+                                  onClick={() => {
+                                    if (e.targetId === DEMO_TARGET_ID) return;
+                                    setPowerOffErrorByTarget((prev) => ({ ...prev, [e.targetId]: "" }));
+                                    setPowerOffLabel(`${e.profile.user}@${e.profile.host}`);
+                                    setPowerOffTargetId(e.targetId);
+                                  }}
+                                  sx={{
+                                    color: "#fff",
+                                    bgcolor: "#d32f2f",
+                                    width: 36,
+                                    height: 36,
+                                    "&:hover": { bgcolor: "#b71c1c" },
+                                    "&.Mui-disabled": {
+                                      bgcolor: "rgba(211,47,47,0.35)",
+                                      color: "rgba(255,255,255,0.75)",
+                                    },
+                                  }}
+                                >
+                                  {powerOffBusyId === e.targetId ? (
+                                    <CircularProgress size={16} sx={{ color: "#fff" }} />
+                                  ) : (
+                                    <PowerSettingsNewIcon fontSize="small" />
+                                  )}
+                                </IconButton>
+                              </span>
+                            </Tooltip>
                             <IconButton
                               size="small"
                               aria-label={cardCollapsed ? "Expand vehicle details" : "Collapse vehicle details"}
@@ -3719,6 +3928,12 @@ export default function App() {
                             </IconButton>
                           </Box>
                         </Box>
+
+                        {powerOffErrorByTarget[e.targetId] ? (
+                          <Alert severity="error" sx={{ mt: 1 }}>
+                            {powerOffErrorByTarget[e.targetId]}
+                          </Alert>
+                        ) : null}
 
                         <Collapse in={!cardCollapsed} timeout="auto" unmountOnExit>
                           <Box sx={{ display: "flex", gap: 1, mt: 1, flexWrap: "wrap" }}>
@@ -3742,7 +3957,7 @@ export default function App() {
                               size="small"
                               variant="outlined"
                               color="error"
-                              disabled={!!busy}
+                              disabled={!!busy || powerOffBusyId === e.targetId}
                               onClick={() => {
                                 const tid = e.targetId;
                                 setConnectedVehicles((prev) => prev.filter((x) => x.id !== e.id));
@@ -3924,12 +4139,16 @@ export default function App() {
             </Paper>
           }
         />
+        {vehicleExitDialog}
+        {vehiclePowerOffDialog}
       </Box>
     );
   }
 
   return (
     <Box sx={{ height: "100vh", display: "flex", flexDirection: "column" }}>
+      {vehicleExitDialog}
+      {vehiclePowerOffDialog}
       {apiFetch ? <GroundStationSetupOverlay apiFetch={apiFetch} /> : null}
         {apiFetch ? <AppUpdateBanner apiFetch={apiFetch} /> : null}
       {teleopHostRef.current

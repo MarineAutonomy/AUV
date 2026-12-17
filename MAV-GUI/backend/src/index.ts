@@ -450,6 +450,139 @@ app.get(
   })
 );
 
+async function probeVehiclePower(sess: TargetSession): Promise<{
+  targetId: string;
+  label: string;
+  host: string;
+  reachable: boolean;
+}> {
+  const host = String(sess.ssh.host ?? "");
+  const port = (sess.ssh.port as number | undefined) ?? 22;
+  if (!host) {
+    return { targetId: sess.id, label: sess.label, host, reachable: false };
+  }
+  const sshTcpMs = await tcpConnectMs(host, port, 1200);
+  if (sshTcpMs == null) {
+    return { targetId: sess.id, label: sess.label, host, reachable: false };
+  }
+  const r = await execForTargetQuick(sess, "bash -lc 'echo powered'", 4000).catch(() => null);
+  const reachable = !!r && r.code === 0 && String(r.stdout ?? "").includes("powered");
+  return { targetId: sess.id, label: sess.label, host, reachable };
+}
+
+function vehicleShutdownCommand(sess: TargetSession): string {
+  // User-facing action is exactly: sudo shutdown now
+  const pw = sess.password;
+  if (pw) {
+    const pwEsc = String(pw).replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+    return `printf "%s\\n" "${pwEsc}" | sudo -S -p '' shutdown now`;
+  }
+  return "sudo -n shutdown now";
+}
+
+function shutdownLooksAccepted(r: { code: number | null; stdout?: string; stderr?: string } | null): boolean {
+  if (!r) return true; // SSH often drops as the vehicle powers off.
+  const text = `${r.stdout ?? ""}\n${r.stderr ?? ""}`.toLowerCase();
+  if (
+    text.includes("incorrect password") ||
+    text.includes("sorry, try again") ||
+    text.includes("a password is required") ||
+    text.includes("is not in the sudoers")
+  ) {
+    return false;
+  }
+  if (r.code === 0) return true;
+  // Connection reset / timeout after the command was issued is expected.
+  if (r.code === 124 || r.code === 255 || r.code == null) return true;
+  return false;
+}
+
+app.get(
+  "/api/vehicles/close-check",
+  asyncHandler(async (_req, res) => {
+    const list = [...sessions.values()];
+    const probed = await Promise.all(list.map((sess) => probeVehiclePower(sess)));
+    const vehicles = probed.filter((v) => v.reachable);
+    res.json({
+      ok: true,
+      connected: list.length > 0,
+      poweredOn: vehicles.length > 0,
+      vehicles,
+    });
+  })
+);
+
+app.post(
+  "/api/vehicles/shutdown",
+  asyncHandler(async (req, res) => {
+    const body = z
+      .object({
+        targetIds: z.array(z.string().min(1)).optional(),
+      })
+      .parse(req.body ?? {});
+    const wanted = body.targetIds?.length
+      ? body.targetIds.map((id) => sessions.get(id)).filter((s): s is TargetSession => !!s)
+      : [...sessions.values()];
+
+    if (wanted.length === 0) {
+      res.status(400).json({ ok: false, stderr: "No connected vehicle to shut down." });
+      return;
+    }
+
+    const results: { targetId: string; label: string; host: string; ok: boolean; stderr?: string }[] = [];
+    for (const sess of wanted) {
+      const host = String(sess.ssh.host ?? "");
+      const probe = await probeVehiclePower(sess);
+      if (!probe.reachable) {
+        results.push({
+          targetId: sess.id,
+          label: sess.label,
+          host,
+          ok: false,
+          stderr: "Vehicle is not reachable.",
+        });
+        continue;
+      }
+
+      // Stop the vehicle stack first, then power the machine off.
+      const stopCmd = bashLcInDir(devcontainerDir(sess), dockerComposeDownAllModes(sess));
+      const stopR = await execForTarget(sess, stopCmd, 90_000).catch((e) => ({
+        ok: false,
+        code: 255,
+        stdout: "",
+        stderr: String(e),
+      }));
+
+      const cmd = vehicleShutdownCommand(sess);
+      const r = await execForTargetQuick(sess, cmd, 8000).catch((e) => ({
+        ok: false,
+        code: 255,
+        stdout: "",
+        stderr: String(e),
+      }));
+      const ok = shutdownLooksAccepted(r);
+      const stopNote =
+        stopR && typeof stopR.code === "number" && stopR.code !== 0
+          ? `container stop: ${String(stopR.stderr || stopR.stdout || "failed")}`
+          : undefined;
+      results.push({
+        targetId: sess.id,
+        label: sess.label,
+        host,
+        ok,
+        stderr: ok ? stopNote : String(r?.stderr || "shutdown failed"),
+      });
+    }
+
+    const failed = results.filter((x) => !x.ok);
+    res.status(failed.length ? 500 : 200).json({
+      ok: failed.length === 0,
+      results,
+      stderr: failed.length ? failed.map((f) => `${f.label}: ${f.stderr}`).join("\n") : undefined,
+    });
+  })
+);
+
 app.post(
   "/api/connect",
   asyncHandler(async (req, res) => {

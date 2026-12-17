@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu } = require("electron");
+const { app, BrowserWindow, Menu, ipcMain } = require("electron");
 const path = require("path");
 const http = require("http");
 const net = require("net");
@@ -16,6 +16,8 @@ if (process.env.MAV_GUI_OZONE_X11 === "1" || process.env.AUV_GUI_OZONE_X11 === "
 
 let mainWindow = null;
 let backendProcess = null;
+let allowWindowClose = false;
+let closeHoldTimer = null;
 
 const DEFAULT_BACKEND_PORT = Number(process.env.BACKEND_PORT || 8000);
 let backendPort = DEFAULT_BACKEND_PORT;
@@ -160,9 +162,31 @@ function createWindow() {
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
+      preload: path.join(__dirname, "preload.cjs"),
       // Some Linux setups fail to paint the renderer with sandbox on.
       sandbox: false,
     },
+  });
+
+  mainWindow.on("close", (event) => {
+    if (allowWindowClose) return;
+    event.preventDefault();
+    if (closeHoldTimer) {
+      clearTimeout(closeHoldTimer);
+      closeHoldTimer = null;
+    }
+    // If the renderer never acknowledges the close request, do not trap the window.
+    closeHoldTimer = setTimeout(() => {
+      closeHoldTimer = null;
+      allowWindowClose = true;
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
+    }, 8000);
+    try {
+      mainWindow.webContents.send("app-close-requested");
+    } catch {
+      allowWindowClose = true;
+      mainWindow.close();
+    }
   });
 
   mainWindow.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL) => {
@@ -201,6 +225,22 @@ app.on("window-all-closed", () => {
   if (process.platform !== "darwin") {
     app.quit();
   }
+});
+
+ipcMain.on("app-close-held", () => {
+  if (closeHoldTimer) {
+    clearTimeout(closeHoldTimer);
+    closeHoldTimer = null;
+  }
+});
+
+ipcMain.on("app-close-allow", () => {
+  if (closeHoldTimer) {
+    clearTimeout(closeHoldTimer);
+    closeHoldTimer = null;
+  }
+  allowWindowClose = true;
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
 });
 
 app.on("before-quit", () => {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Arbitrate Uno indication lights (orange pin3, white pin4).
+"""Arbitrate Uno indication lights (orange pin3, white pin4, red pin5).
 
   SUBSCRIBES:
     /auv/pilot_mode       [std_msgs/String]  AUTO | MANUAL | KILL
@@ -7,19 +7,24 @@
     /guidance/safety_ok   [std_msgs/Bool]
     /mission/status       [std_msgs/String]  (fresh ⇒ mission running)
 
-  Orange (pin 3) — attention:
+  Red (pin 5) — emergency:
     KILL                         → FAST blink
     nav_ok dropped after True    → MED blink
     else                         → OFF
 
-  White (pin 4) — operate (only meaningful in AUTO; forced OFF if orange fault/KILL):
+  Orange (pin 3) — caution (off while red is alerting):
+    AUTO + nav good + safety hold → MED blink
+    AUTO + waiting on nav/safety  → FAST blink
+    else                          → OFF
+
+  White (pin 4) — operate (AUTO only; off while red is alerting):
     MANUAL                       → OFF
-    AUTO + nav/safety not ready  → FAST blink (waiting)
+    AUTO + waiting               → OFF (orange shows the wait)
     AUTO + nav_ok + safety_ok + no mission → ON (armed / ready)
     AUTO + mission running       → SLOW pulse
 
   SERIAL → /dev/arduino_uno:
-    L,<orange>,<white>\\n   orange/white ∈ OFF|ON|FAST|MED|SLOW
+    L,<red>,<orange>,<white>\\n   each ∈ OFF|ON|FAST|MED|SLOW
 
 Usage:
   ros2 run arduino_ps uno_light --ros-args -p port:=/dev/arduino_uno
@@ -79,7 +84,8 @@ class UnoLightNode(Node):
         self.create_timer(0.2, self._tick)
 
         self.get_logger().info(
-            "uno_light: orange=KILL/nav-fault; white=AUTO wait FAST / ready ON / mission SLOW"
+            "uno_light: red=KILL/nav-fault; orange=AUTO wait/safety hold; "
+            "white=AUTO ready ON / mission SLOW"
         )
         self._apply(force=True)
 
@@ -120,30 +126,42 @@ class UnoLightNode(Node):
         # Re-evaluate mission staleness even without new messages.
         self._apply()
 
-    def _patterns(self) -> tuple[str, str]:
-        # --- orange ---
+    def _patterns(self) -> tuple[str, str, str]:
+        # --- red: emergency ---
         if self._pilot == "KILL":
-            orange = "FAST"
+            red = "FAST"
         elif self._nav_ok_seen_true and self._nav_ok is False:
-            orange = "MED"
+            red = "MED"
+        else:
+            red = "OFF"
+
+        ready = self._nav_ok is True and self._safety_ok is True
+
+        # --- orange: caution ---
+        if red != "OFF":
+            orange = "OFF"
+        elif self._pilot == "AUTO" and self._nav_ok is True and self._safety_ok is False:
+            orange = "MED"  # nav is good, safety is holding
+        elif self._pilot == "AUTO" and not ready:
+            orange = "FAST"  # waiting on nav and/or safety
         else:
             orange = "OFF"
 
-        # --- white (suppressed while orange is alerting) ---
-        if orange != "OFF":
+        # --- white: operate ---
+        if red != "OFF":
             white = "OFF"
         elif self._pilot != "AUTO":
             white = "OFF"
-        elif self._nav_ok is True and self._safety_ok is True:
+        elif ready:
             white = "SLOW" if self._mission_running() else "ON"
         else:
-            white = "FAST"  # AUTO, waiting on nav/safety
+            white = "OFF"
 
-        return orange, white
+        return red, orange, white
 
     def _apply(self, *, force: bool = False) -> None:
-        orange, white = self._patterns()
-        cmd = f"L,{orange},{white}\n".encode("ascii")
+        red, orange, white = self._patterns()
+        cmd = f"L,{red},{orange},{white}\n".encode("ascii")
         if not force and cmd == self._last_cmd:
             return
         with self._ser_lock:
@@ -152,7 +170,7 @@ class UnoLightNode(Node):
                 self.ser.flush()
                 self._last_cmd = cmd
                 self.get_logger().info(
-                    f"sent L,{orange},{white} "
+                    f"sent L,{red},{orange},{white} "
                     f"(pilot={self._pilot} nav={self._nav_ok} "
                     f"safety={self._safety_ok} mission={self._mission_running()})"
                 )
@@ -163,7 +181,7 @@ class UnoLightNode(Node):
         self.get_logger().info("Shutting down — lights OFF")
         try:
             with self._ser_lock:
-                self.ser.write(b"L,OFF,OFF\n")
+                self.ser.write(b"L,OFF,OFF,OFF\n")
                 self.ser.flush()
                 time.sleep(0.1)
                 self.ser.close()

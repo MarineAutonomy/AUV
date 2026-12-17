@@ -65,7 +65,7 @@ export const SensorPlotsSection = forwardRef<SensorPlotsSectionHandle, Props>(fu
       },
       {
         id: "bar30",
-        label: "ARDUINO",
+        label: "ARDUINO MEGA",
         kind: "timeseries",
         defaultTopic: "/auv/depth",
         topicSuggestion: (t) => /depth|bar30|auv\/depth/i.test(t),
